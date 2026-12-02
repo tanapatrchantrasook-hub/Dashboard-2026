@@ -532,6 +532,7 @@ input[type=file]{display:none}
         <div style="font-size:12px;color:var(--muted);margin-top:4px">Your &ldquo;Session Notes for Tomorrow&rdquo; from the previous trading day&rsquo;s Daily Report Card.</div>
       </div>
       <div id="whiteboard-content"><div class="empty-log" style="padding:48px 24px">Loading…</div></div>
+      <div id="whiteboard-watch" style="max-width:940px;margin-top:26px"></div>
     </div>
   </div>
 
@@ -2807,6 +2808,7 @@ function _watchTip(e, i){
   if(hasL) h+=`<div style="margin-top:6px;color:var(--muted)"><span style="color:var(--accent2)">Levels:</span> <span style="color:var(--text)">${esc(w.levels)}</span></div>`;
   if(hasN) h+=`<div style="margin-top:6px;color:var(--text);white-space:pre-wrap"><span style="color:var(--accent2)">Notes:</span> ${esc(w.notes)}</div>`;
   if(!hasL && !hasN) h+=`<div style="margin-top:4px;color:var(--muted);font-style:italic">No levels or notes logged.</div>`;
+  if(w.date) h+=`<div style="margin-top:6px;font-size:11px;color:var(--muted)">Added ${esc((typeof fmtDMY==='function' && fmtDMY(w.date)) || w.date)}</div>`;
   tip.innerHTML=h; tip.style.display='block'; _watchTipMove(e);
 }
 function _watchTipMove(e){
@@ -5348,6 +5350,9 @@ function saveWatch(){
     levels:document.getElementById('w-levels').value.trim()||'—',
     notes:document.getElementById('w-notes').value.trim()||'—'
   };
+  // Keep the date an entry was added (editing never changes it); new entries are dated today.
+  const _prevW = (watchEditIndex != null) ? watchlists[watchMode][watchEditIndex] : null;
+  entry.date = _prevW ? (_prevW.date||'') : ((typeof drToday==='function') ? drToday() : new Date().toISOString().slice(0,10));
   if(watchEditIndex != null && watchlists[watchMode][watchEditIndex]){
     watchlists[watchMode][watchEditIndex] = entry; // update existing
   } else {
@@ -5359,7 +5364,7 @@ function saveWatch(){
 }
 function removeWatch(mode,i){ _watchTipHide(); watchlists[mode].splice(i,1); renderWatchlist(mode); if(typeof scheduleSave==='function') scheduleSave(); }
 function renderWatchlist(mode){
-  if(mode==='daily') refreshWatchTopbar(); // keep the persistent top-bar watchlist in sync
+  if(mode==='daily'){ refreshWatchTopbar(); try{ if(typeof renderWhiteboardWatch==='function') renderWhiteboardWatch(); }catch(e){} } // keep the top-bar + Whiteboard watchlist in sync
   const tbody=document.getElementById(mode+'-watch-tbody');
   const tbl=document.getElementById(mode+'-watch-table');
   const msg=document.getElementById(mode+'-watch-empty');
@@ -7760,7 +7765,47 @@ function switchPortfolio(target){
 // Whiteboard page: shows "Session Notes for Tomorrow" from the most recent PRIOR report
 // card (of the active portfolio) under the heading "Notes for Today". Read-only; the input
 // box lives in the Daily Report Card.
+// Whiteboard → Watchlist: a quick table (date · ticker · short description) over the SAME
+// daily watchlist that feeds the bar at the top of every page, so adding here shows up there.
+function renderWhiteboardWatch(){
+  const el = document.getElementById('whiteboard-watch'); if(!el) return;
+  const list = (typeof watchlists!=='undefined' && watchlists.daily) ? watchlists.daily : [];
+  const today = (typeof drToday==='function') ? drToday() : new Date().toISOString().slice(0,10);
+  const dl = d => d ? ((typeof fmtDMY==='function' && fmtDMY(d)) || d) : '—';
+  const txt = v => (v && v!=='—') ? _escHtml(v) : '<span style="color:var(--muted)">—</span>';
+  const order = list.map((w,i)=>i).sort((a,b)=> String(list[b].date||'').localeCompare(String(list[a].date||'')) || (b-a));   // newest first
+  const rows = order.map(i=>{ const w=list[i];
+    const c = w.bias==='Long'?'var(--green)':w.bias==='Short'?'var(--red)':'var(--text)';
+    return `<tr onclick="openWatchModal('daily',${i})" style="cursor:pointer" title="Click to edit">
+      <td style="font-family:var(--fd);white-space:nowrap;color:var(--muted)">${dl(w.date)}</td>
+      <td class="td-ticker" style="color:${c}">${_escHtml(w.ticker||'')}</td>
+      <td style="font-size:12.5px;line-height:1.5">${txt(w.notes)}</td>
+      <td style="text-align:right"><button onclick="event.stopPropagation();removeWatch('daily',${i})" title="Remove" style="background:transparent;border:none;color:rgba(255,255,255,0.3);font-size:13px;cursor:pointer">✕</button></td>
+    </tr>`; }).join('');
+  el.innerHTML = `
+    <div style="font-family:var(--fd);font-size:14px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:var(--text)">Watchlist</div>
+    <div style="font-size:12px;color:var(--muted);margin:4px 0 12px">Tickers you're watching, with a short note. These also appear in the watchlist bar at the top of every page.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+      <input id="wbw-ticker" class="form-input" placeholder="Ticker" style="width:110px;font-size:12px;text-transform:uppercase;font-family:var(--fd)" onkeydown="if(event.key==='Enter'){event.preventDefault();wbAddWatch();}">
+      <input id="wbw-desc" class="form-input" placeholder="Short description — why it's on watch" style="flex:1;min-width:220px;font-size:12px" onkeydown="if(event.key==='Enter'){event.preventDefault();wbAddWatch();}">
+      <input type="date" id="wbw-date" class="form-input" value="${today}" style="width:150px;font-size:12px">
+      <button class="add-trade-btn" style="margin:0" onclick="wbAddWatch()"><i class="ti ti-plus"></i> Add</button>
+    </div>
+    ${list.length ? `<div style="overflow-x:auto"><table class="log-table" style="width:100%"><thead><tr><th style="width:150px">Date</th><th style="width:110px">Ticker</th><th>Description</th><th style="width:36px"></th></tr></thead><tbody>${rows}</tbody></table></div>`
+                  : `<div class="empty-log" style="padding:26px 20px">No tickers on watch yet — add one above.</div>`}`;
+}
+function wbAddWatch(){
+  const tEl=document.getElementById('wbw-ticker'), dEl=document.getElementById('wbw-desc'), dtEl=document.getElementById('wbw-date');
+  const ticker=(tEl?tEl.value:'').trim().toUpperCase();
+  if(!ticker){ if(tEl) tEl.focus(); return; }
+  const today=(typeof drToday==='function') ? drToday() : new Date().toISOString().slice(0,10);
+  watchlists.daily.push({ ticker, bias:'—', levels:'—', notes:(dEl?dEl.value.trim():'')||'—', date:(dtEl&&dtEl.value)||today });
+  renderWatchlist('daily');     // refreshes the top bar, the News & Watchlist table and this table
+  if(typeof scheduleSave==='function') scheduleSave();
+  const t2=document.getElementById('wbw-ticker'); if(t2) t2.focus();
+}
 function renderWhiteboard(){
+  try { renderWhiteboardWatch(); } catch(e) {}
   const box = document.getElementById('whiteboard-content'); if(!box) return;
   const esc = s => (typeof _escHtml==='function') ? _escHtml(s) : s;
   const today = (typeof drToday==='function') ? drToday() : new Date().toISOString().slice(0,10);
