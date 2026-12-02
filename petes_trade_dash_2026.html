@@ -82,6 +82,16 @@ body{background:var(--bg);color:var(--text);font-family:var(--fb);font-size:13px
 .notes-strip-ta{flex:1;background:transparent;border:none;color:var(--text);font-family:var(--fb);font-size:12.5px;line-height:1.5;resize:none;outline:none;padding:3px 0;min-height:22px;overflow:hidden}
 .notes-strip-ta::placeholder{color:var(--muted);font-style:italic}
 .notes-strip-rows{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.notes-strip-left{width:130px;flex-shrink:0;background:transparent;border:none;border-bottom:0.5px solid transparent;color:var(--text);font-family:var(--fb);font-size:12.5px;font-weight:600;line-height:1.5;outline:none;padding:3px 0}
+.notes-strip-left:focus{border-bottom-color:var(--border2)}
+.notes-strip-left::placeholder{color:var(--muted);font-style:italic;font-weight:400}
+.tn-tally{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;padding-top:4px;margin-right:8px}
+.tn-box{width:17px;height:17px;border-radius:3px;border:1.5px solid var(--border2);background:transparent;font-size:10px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+.tn-yes{color:var(--green);border-color:var(--green)}
+.tn-no{color:var(--red);border-color:var(--red)}
+.tn-box:hover{background:rgba(255,255,255,0.08)}
+.tn-cnt{min-width:18px;font-family:var(--fd);font-size:12px;font-weight:700}
+.tn-cy{color:var(--green)} .tn-cn{color:var(--red)}
 .notes-strip-row{display:flex;align-items:flex-start;gap:7px}
 .notes-strip-dot{color:var(--accent2);font-size:13px;line-height:1.5;padding-top:3px;flex-shrink:0}
 .notes-strip-x{color:var(--muted);font-size:14px;line-height:1.5;padding-top:2px;cursor:pointer;flex-shrink:0;opacity:0.45}
@@ -5324,36 +5334,79 @@ const watchlists = { daily: [], weekly: [] };
 // Quick free-form notes shown in the strip under the watchlist (global, auto-saved).
 // Notes are kept as ROWS (add with +, remove with ×). `topNotes` is the rows joined into one
 // string — still saved so an older copy of the app on another computer keeps showing them.
+// Each row has a LEFT part (short label, e.g. "R:R"), a yes/no tally (tick boxes that count),
+// and a RIGHT part (the sentence). Rows are objects: { l, r, y, n }.
 let topNotes = '';
-let topNoteRows = [''];
+let topNoteRows = [{ l:'', r:'', y:0, n:0 }];
+function _tnBlank(){ return { l:'', r:'', y:0, n:0 }; }
+function _tnNorm(o){ o=o||{}; return { l:String(o.l||''), r:String(o.r||''), y:Math.max(0,parseInt(o.y)||0), n:Math.max(0,parseInt(o.n)||0) }; }
+function _tnEmpty(o){ return !(o && ((o.l||'').trim() || (o.r||'').trim() || o.y || o.n)); }
+function _tnToString(o){ return ((o.l||'') + ((o.y||o.n) ? ' ✓'+o.y+' ✗'+o.n : '') + ((o.r||'').trim() ? '     '+o.r : '')).trim(); }
+// Turn an older plain-text row into {l,r,y,n}: a run of 3+ spaces splits left from right, and a
+// hand-typed tally on the left ("R:R = X O O": X = positive, O = negative) becomes the counts.
+function _tnFromString(s){
+  s=String(s||''); let l=s, r='', y=0, n=0;
+  const m=s.match(/^([^\n]*?)\s{3,}([\s\S]*)$/); if(m){ l=m[1]; r=m[2]; }
+  let c=l.match(/^(.*?)\s*✓(\d+)\s*✗(\d+)\s*$/);
+  if(c){ l=c[1]; y=+c[2]; n=+c[3]; }
+  else { c=l.match(/^(.*?)\s*=\s*([XO\s]+)$/i); if(c && /[XO]/i.test(c[2])){ l=c[1]; y=(c[2].match(/x/gi)||[]).length; n=(c[2].match(/o/gi)||[]).length; } }
+  if(!m && !c){ r=l; l=''; }   // a plain sentence with no tally goes in the wide right part
+  return { l:l.trim(), r:r.trim(), y, n };
+}
 function _topNotesAutosize(ta){ if(!ta) return; ta.style.height='auto'; ta.style.height=Math.min(ta.scrollHeight,160)+'px'; }
-function _topNotesSync(){ topNotes = topNoteRows.filter(r => r && r.trim()).join('\n'); }
-function _topNotesInput(ta, i){ topNoteRows[i] = ta.value; _topNotesSync(); _topNotesAutosize(ta); if(typeof scheduleSave==='function') scheduleSave(); }
+function _topNotesSync(){ topNotes = topNoteRows.filter(o => !_tnEmpty(o)).map(_tnToString).join('\n'); }
+function _topNotesInput(el, i, field){
+  if(!topNoteRows[i]) return;
+  topNoteRows[i][field] = el.value; _topNotesSync();
+  if(field==='r') _topNotesAutosize(el);
+  if(typeof scheduleSave==='function') scheduleSave();
+}
+// Tick a yes/no box: each click adds 1 to that count; right-click takes 1 off (to undo a mis-click).
+function topNoteTick(i, which, delta){
+  const o=topNoteRows[i]; if(!o) return false;
+  o[which] = Math.max(0, (o[which]||0) + delta);
+  _topNotesSync(); renderNotesStrip();
+  if(typeof scheduleSave==='function') scheduleSave();
+  return false;
+}
+function topNoteResetCounts(){
+  if(!topNoteRows.some(o=>o.y||o.n)) return;
+  if(!confirm('Reset all yes/no counts to 0? (Your notes stay.)')) return;
+  topNoteRows.forEach(o=>{ o.y=0; o.n=0; });
+  _topNotesSync(); renderNotesStrip();
+  if(typeof scheduleSave==='function') scheduleSave();
+}
 function topNoteAddRow(){
-  topNoteRows.push('');
+  topNoteRows.push(_tnBlank());
   renderNotesStrip();
-  const tas=document.querySelectorAll('#notes-strip .notes-strip-ta'); if(tas.length) tas[tas.length-1].focus();
+  const ls=document.querySelectorAll('#notes-strip .notes-strip-left'); if(ls.length) ls[ls.length-1].focus();
 }
 function topNoteRemoveRow(i){
-  const v=topNoteRows[i]||'';
-  if(v.trim() && !confirm('Delete this note?')) return;
+  const o=topNoteRows[i];
+  if(!_tnEmpty(o) && !confirm('Delete this note row?')) return;
   topNoteRows.splice(i,1);
-  if(!topNoteRows.length) topNoteRows=[''];
+  if(!topNoteRows.length) topNoteRows=[_tnBlank()];
   _topNotesSync();
   renderNotesStrip();
   if(typeof scheduleSave==='function') scheduleSave();
 }
 function renderNotesStrip(){
   const el=document.getElementById('notes-strip'); if(!el) return;
-  const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  if(!Array.isArray(topNoteRows) || !topNoteRows.length) topNoteRows=[''];
+  const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  if(!Array.isArray(topNoteRows) || !topNoteRows.length) topNoteRows=[_tnBlank()];
+  topNoteRows = topNoteRows.map(o => (o && typeof o==='object') ? _tnNorm(o) : _tnFromString(o));
   const multi = topNoteRows.length>1;
-  const rows = topNoteRows.map((r,i)=>`<div class="notes-strip-row">${multi?'<span class="notes-strip-dot">•</span>':''}`+
-    `<textarea class="notes-strip-ta" rows="1" placeholder="${i===0?'Jot quick notes for today…':'Another note…'}" oninput="_topNotesInput(this,${i})">${esc(r)}</textarea>`+
-    ((multi || (r&&r.trim())) ? `<span class="notes-strip-x" onclick="topNoteRemoveRow(${i})" title="Delete this note">×</span>` : '')+`</div>`).join('');
+  const rows = topNoteRows.map((o,i)=>`<div class="notes-strip-row">${multi?'<span class="notes-strip-dot">•</span>':''}`+
+    `<input class="notes-strip-left" value="${esc(o.l)}" placeholder="Label" oninput="_topNotesInput(this,${i},'l')">`+
+    `<span class="tn-tally"><button class="tn-box tn-yes" onclick="topNoteTick(${i},'y',1)" oncontextmenu="return topNoteTick(${i},'y',-1)" title="Yes — click to add 1, right-click to take 1 off">✓</button><span class="tn-cnt tn-cy">${o.y||''}</span>`+
+    `<button class="tn-box tn-no" onclick="topNoteTick(${i},'n',1)" oncontextmenu="return topNoteTick(${i},'n',-1)" title="No — click to add 1, right-click to take 1 off">✗</button><span class="tn-cnt tn-cn">${o.n||''}</span></span>`+
+    `<textarea class="notes-strip-ta" rows="1" placeholder="${i===0?'Note…':'Another note…'}" oninput="_topNotesInput(this,${i},'r')">${esc(o.r)}</textarea>`+
+    ((multi || !_tnEmpty(o)) ? `<span class="notes-strip-x" onclick="topNoteRemoveRow(${i})" title="Delete this row">×</span>` : '')+`</div>`).join('');
+  const anyCount = topNoteRows.some(o=>o.y||o.n);
   el.innerHTML=`<span class="notes-strip-lbl"><i class="ti ti-note"></i> NOTES</span>`+
     `<div class="notes-strip-rows">${rows}</div>`+
-    `<button class="notes-strip-add" onclick="topNoteAddRow()" title="Add another note row">+</button>`;
+    `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;margin-top:3px"><button class="notes-strip-add" style="margin-top:0" onclick="topNoteAddRow()" title="Add another note row">+</button>`+
+    (anyCount?`<button class="notes-strip-add" style="margin-top:0;font-size:12px" onclick="topNoteResetCounts()" title="Reset all yes/no counts to 0">↺</button>`:'')+`</div>`;
   el.querySelectorAll('.notes-strip-ta').forEach(_topNotesAutosize);
 }
 let watchMode = 'daily';
@@ -7876,7 +7929,8 @@ function collectData() {
     newsList: newsList,
     watchlists: watchlists,
     topNotes: topNotes,
-    topNoteRows: topNoteRows.filter(r => r && r.trim()),
+    topNoteItems: topNoteRows.filter(o => !_tnEmpty(o)),                    // rows as {l,r,y,n}
+    topNoteRows: topNoteRows.filter(o => !_tnEmpty(o)).map(_tnToString),   // plain-text copy for older versions of the app
     pbStore: pbStore,
     tmCommitStore: tmCommitStore,
     tmSetupSpecific: tmSetupSpecific,
@@ -8054,9 +8108,10 @@ async function loadSavedData() {
     // Restore quick notes strip
     if (typeof d.topNotes === 'string') topNotes = d.topNotes;
     // Rows if saved by this version; otherwise the older single note becomes the first row.
-    if (Array.isArray(d.topNoteRows) && d.topNoteRows.length) topNoteRows = d.topNoteRows.filter(r => typeof r === 'string');
-    else topNoteRows = [topNotes || ''];
-    if (!topNoteRows.length) topNoteRows = [''];
+    if (Array.isArray(d.topNoteItems) && d.topNoteItems.length) topNoteRows = d.topNoteItems.filter(o => o && typeof o === 'object').map(_tnNorm);
+    else if (Array.isArray(d.topNoteRows) && d.topNoteRows.length) topNoteRows = d.topNoteRows.filter(r => typeof r === 'string').map(_tnFromString);
+    else topNoteRows = [_tnFromString(topNotes || '')];
+    if (!topNoteRows.length) topNoteRows = [_tnBlank()];
     try { renderNotesStrip(); } catch(e) {}
     // Restore playbook gallery images
     if (d.pbStore) {
