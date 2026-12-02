@@ -5437,7 +5437,7 @@ function renderPsychStrip(){
     `<textarea class="notes-strip-ta" rows="1" placeholder="What to do / remember…" oninput="_piInput(this,${i},'r')">${esc(o.r)}</textarea>`+
     ((multi || !_tnEmpty(o)) ? `<span class="notes-strip-x" onclick="piRemoveRow(${i})" title="Delete this row">×</span>` : '')+`</div>`).join('');
   const anyCount = psychImpRows.some(o=>o.y||o.n);
-  el.innerHTML=`<span class="notes-strip-lbl" style="white-space:normal;width:88px;line-height:1.35"><i class="ti ti-brain"></i> PSYCHOLOGY IMPROVEMENT</span>`+
+  el.innerHTML=`<span class="notes-strip-lbl" style="white-space:normal;width:88px;line-height:1.35"><i class="ti ti-brain"></i> PSYCHOLOGY WORKED ON</span>`+
     `<div class="notes-strip-rows">${rows}</div>`+
     `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;margin-top:3px"><button class="notes-strip-add" style="margin-top:0" onclick="piAddRow()" title="Add another row">+</button>`+
     (anyCount?`<button class="notes-strip-add" style="margin-top:0;font-size:12px" onclick="piResetCounts()" title="Reset all yes/no counts to 0">↺</button>`:'')+`</div>`;
