@@ -518,6 +518,7 @@ input[type=file]{display:none}
 
       <div class="subtab-content" id="subtab-trade-journal">
         <button class="add-trade-btn" onclick="openModal()"><i class="ti ti-plus"></i> Log New Trade</button>
+        <div id="tg-sheet-status" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin:-4px 0 14px"></div>
         <div class="empty-log" id="empty-log-msg">No trades logged yet — hit "Log New Trade" to start.</div>
         <table class="log-table" id="log-table" style="display:none">
           <thead><tr><th data-key="date" data-label="Date" onclick="sortTradeJournal('date')" style="cursor:pointer;user-select:none" title="Sort by date">Date</th><th>Chart</th><th data-key="ticker" data-label="Ticker" onclick="sortTradeJournal('ticker')" style="cursor:pointer;user-select:none" title="Sort A–Z">Ticker</th><th data-key="setup" data-label="Setup" onclick="sortTradeJournal('setup')" style="cursor:pointer;user-select:none" title="Sort A–Z">Setup</th><th data-key="plannedRR" data-label="Planned RR" onclick="sortTradeJournal('plannedRR')" style="cursor:pointer;user-select:none" title="Sort by value">Planned RR</th><th data-key="actualRR" data-label="Actual RR" onclick="sortTradeJournal('actualRR')" style="cursor:pointer;user-select:none" title="Sort by value">Actual RR</th><th data-key="rrPot" data-label="RR Potential" onclick="sortTradeJournal('rrPot')" style="cursor:pointer;user-select:none" title="Sort by value">RR Potential</th><th data-key="pnl" data-label="PnL $" onclick="sortTradeJournal('pnl')" style="cursor:pointer;user-select:none" title="Sort by P/L">PnL $</th><th data-key="wl" data-label="W/L" onclick="sortTradeJournal('wl')" style="cursor:pointer;user-select:none" title="Sort by result">W/L</th><th></th></tr></thead>
@@ -2049,7 +2050,7 @@ function renderTradeTable(){
       <td>${fmtDMY(t.date)}</td>
       <td>${t.images[0]?`<img class="td-thumb" src="${t.images[0]}" onclick="event.stopPropagation();previewImg(${i})" title="Click to enlarge">`:`<span class="td-no-img">—</span>`}</td>
       <td class="td-ticker">${t.ticker}</td>
-      <td class="td-setup">${t.setup}</td>
+      <td class="td-setup">${t.setup}${t.sheetKey?` <span title="${t.source==='sheet'?'Imported from the firm sheet':'Matched to a row in the firm sheet'}" style="font-size:9px;font-weight:700;letter-spacing:0.05em;color:var(--muted);background:rgba(255,255,255,0.07);border-radius:3px;padding:1px 5px;font-family:var(--fd)">SHEET</span>`:''}</td>
       <td>${t.plannedRR}</td>
       <td>${t.actualRR}</td>
       <td>${t.rrPot}</td>
@@ -2063,6 +2064,8 @@ function renderTradeTable(){
 function deleteTrade(i){
   const t = trades[i]; if (!t) return;
   if (!confirm(`Delete this trade?\n\n${fmtDMY(t.date)} · ${t.ticker} · ${t.setup}\n\nThis cannot be undone.`)) return;
+  // A trade that came from the firm sheet: remember its key so the sync doesn't bring it back.
+  if (t.sheetKey && typeof tgSheetIgnored !== 'undefined' && !tgSheetIgnored.includes(t.sheetKey)) tgSheetIgnored.push(t.sheetKey);
   trades.splice(i, 1);
   renderTradeTable();
   renderPlaybook();
@@ -4760,13 +4763,19 @@ function toggleMissedTrade() {
 }
 
 // ── SESSION STATS ─────────────────────────────────────────────
-// Session windows in BKK time (US market hours converted: ET + 11h)
-const SESSIONS = [
-  { name: 'Opening Session', start: '20:30', end: '21:29', color: 'rgba(76,175,133,0.7)' },
-  { name: 'Mid Morning',     start: '21:30', end: '22:59', color: 'rgba(224,92,42,0.7)'  },
-  { name: 'Lunchtime Lull',  start: '23:00', end: '01:59', color: 'rgba(229,115,104,0.7)'},
-  { name: 'Power Hour',      start: '02:00', end: '03:00', color: 'rgba(94,160,212,0.7)' },
+// Canonical US regular-session windows in New York (ET) time. Converted to BKK per-date so they
+// shift automatically with US daylight saving — BKK is ET + 11h (EDT, summer) or +12h (EST, winter).
+const SESSIONS_ET = [
+  { name: 'Opening Session', start: '09:30', end: '10:29', color: 'rgba(76,175,133,0.7)' },
+  { name: 'Mid Morning',     start: '10:30', end: '11:59', color: 'rgba(224,92,42,0.7)'  },
+  { name: 'Lunchtime Lull',  start: '12:00', end: '14:59', color: 'rgba(229,115,104,0.7)'},
+  { name: 'Power Hour',      start: '15:00', end: '16:00', color: 'rgba(94,160,212,0.7)' },
 ];
+// BKK session windows for a given date (DST-aware). dateStr = 'YYYY-MM-DD', or omitted = today.
+function sessionsForDate(dateStr){
+  return SESSIONS_ET.map(s=>({ name:s.name, color:s.color, start:nyToBKK(s.start,dateStr), end:nyToBKK(s.end,dateStr) }));
+}
+const SESSIONS = sessionsForDate();   // today's windows in BKK — per-trade windows are recomputed by date
 
 function timeToMins(t) {
   if (!t) return -1;
@@ -4797,6 +4806,16 @@ function bkkToNY(bkkTime, dateStr) {
   const h = String(Math.floor(ny / 60)).padStart(2, '0');
   const m = String(ny % 60).padStart(2, '0');
   return { time: h + ':' + m, dayDiff };
+}
+
+// Convert New York (ET) time → BKK time for a given date (DST-aware). Inverse of bkkToNY.
+function nyToBKK(etTime, dateStr) {
+  const mins = timeToMins(etTime);
+  if (mins < 0) return null;
+  const offset = isUSDST(dateStr) ? 11 : 12;   // BKK = ET + 11h (EDT) or +12h (EST)
+  let b = (mins + offset * 60) % 1440;
+  if (b < 0) b += 1440;
+  return String(Math.floor(b / 60)).padStart(2, '0') + ':' + String(b % 60).padStart(2, '0');
 }
 
 // Auto-format a text input to 24HR HH:MM as the user types
@@ -4859,10 +4878,10 @@ function updateTradeDuration() {
   else { pRow.style.display = 'none'; }
 }
 
-function getSession(entryTime) {
+function getSession(entryTime, dateStr) {
   const mins = timeToMins(entryTime);
   if (mins < 0) return null;
-  return SESSIONS.find(s => {
+  return sessionsForDate(dateStr).find(s => {   // windows built for the trade's own date → DST-correct
     const a = timeToMins(s.start), b = timeToMins(s.end);
     // Handle windows that wrap past midnight (e.g. 23:00 → 01:59)
     if (a > b) return mins >= a || mins <= b;
@@ -4887,7 +4906,7 @@ function _setupsInSession(sessionName){
   const counts = {};
   all.forEach(t=>{
     if(!t.entryTime) return;
-    const s = getSession(t.entryTime);
+    const s = getSession(t.entryTime, t.date);
     if(!s || s.name!==sessionName) return;
     let names = [];
     if(Array.isArray(t.setupNames)) names = t.setupNames;
@@ -4917,7 +4936,7 @@ function renderSessionPanel(){
     }
   } else {
     html += '<div style="font-size:12px;color:var(--muted);margin-bottom:4px">US market closed</div>'
-          + '<div style="font-size:10px;color:var(--muted);font-style:italic;line-height:1.4">Next: Opening 20:30 BKK</div>';
+          + '<div style="font-size:10px;color:var(--muted);font-style:italic;line-height:1.4">Next: Opening ' + nyToBKK('09:30') + ' BKK</div>';
   }
   el.innerHTML = html;
 }
@@ -4930,7 +4949,7 @@ function renderSessionStats(tradeList, elId) {
     return;
   }
   const stats = SESSIONS.map(s => {
-    const sessionTrades = timed.filter(t => getSession(t.entryTime)?.name === s.name);
+    const sessionTrades = timed.filter(t => getSession(t.entryTime, t.date)?.name === s.name);
     const wins = sessionTrades.filter(t => t.wl === 'W').length;
     const losses = sessionTrades.filter(t => t.wl === 'L').length;
     const total = sessionTrades.length;
@@ -4952,7 +4971,7 @@ function renderSessionStats(tradeList, elId) {
         ${s.total ? `<div style="height:100%;width:${s.wr}%;background:${s.color};border-radius:4px;transition:width .4s"></div>` : ''}
       </div>
       ${s.total ? `<div style="display:flex;gap:8px;margin-top:5px;flex-wrap:wrap">
-        ${tradeList.filter(t=>getSession(t.entryTime)?.name===s.name).map(t=>`
+        ${tradeList.filter(t=>getSession(t.entryTime, t.date)?.name===s.name).map(t=>`
           <span style="font-size:10px;font-family:var(--fd);padding:1px 6px;border-radius:3px;background:${t.wl==='W'?'rgba(76,175,133,0.15)':'rgba(229,115,104,0.15)'};border:0.5px solid ${t.wl==='W'?'rgba(76,175,133,0.4)':'rgba(229,115,104,0.4)'};color:${t.wl==='W'?'var(--green)':'var(--red)'}">
             ${t.ticker} ${t.entryTime}
           </span>`).join('')}
@@ -6508,7 +6527,7 @@ function renderClaudeAnalysis() {
       const timed = allT.filter(t=>t.entryTime);
       if (timed.length >= 3) {
         const sessStats = SESSIONS.map(s=>{
-          const st = timed.filter(t=>getSession(t.entryTime)?.name===s.name);
+          const st = timed.filter(t=>getSession(t.entryTime, t.date)?.name===s.name);
           const w = st.filter(t=>t.wl==='W').length, l = st.filter(t=>t.wl==='L').length;
           return {name:s.name, n:w+l, wr:(w+l)?Math.round(w/(w+l)*100):null};
         }).filter(s=>s.n>=2);
@@ -6771,7 +6790,7 @@ function renderWeeklyReview(){
     const timed = journalW.filter(t=>t.entryTime);
     if (timed.length>=3){
       const ss = SESSIONS.map(s=>{
-        const st = timed.filter(t=>getSession(t.entryTime)?.name===s.name);
+        const st = timed.filter(t=>getSession(t.entryTime, t.date)?.name===s.name);
         const w=st.filter(t=>t.wl==='W').length, l=st.filter(t=>t.wl==='L').length;
         return {name:s.name, start:s.start, end:s.end, n:w+l, wr:(w+l)?Math.round(w/(w+l)*100):null};
       }).filter(s=>s.n>=2);
@@ -7975,6 +7994,7 @@ function _renderActivePortfolio(){
   try{ if(typeof renderTmDailyPlan==='function') renderTmDailyPlan(); }catch(e){}
   try{ if(typeof renderWhiteboard==='function') renderWhiteboard(); }catch(e){}
   try{ if(typeof renderSessionPanel==='function') renderSessionPanel(); }catch(e){}
+  try{ if(typeof renderTgSheetStatus==='function') renderTgSheetStatus(); }catch(e){}
   try{ if(typeof updateDailyStopBanner==='function') updateDailyStopBanner(); }catch(e){}
   try{ const sb=document.getElementById('perf-start-balance'); if(sb && document.activeElement!==sb) sb.value = tradingSettings.startingBalance||''; }catch(e){}
   try{
@@ -8068,10 +8088,98 @@ function renderWhiteboard(){
     </div>`;
 }
 
+// ── TECHGLOBE SHEET SYNC ──────────────────────────────────────────────────────────────
+// Adds Pete's closed trades from the firm's Google Sheet to the TechGlobe (TG) Trade Journal.
+// One-way and read-only: the server only READS the sheet (/api/tg-sheet-trades). Runs by itself
+// after the dashboard loads and every 30 minutes; other portfolios are never touched.
+//  • each imported trade carries a `sheetKey`, so it is never added twice;
+//  • a trade you already logged by hand (same day + ticker, and the same entry time or the same
+//    P/L to within $1) is linked to the sheet row and left exactly as you wrote it;
+//  • a trade you have edited keeps your values — the sheet only refreshes P/L you haven't changed;
+//  • an imported trade you delete stays deleted (remembered in tgSheetIgnored).
+let tgSheetIgnored = [];
+const _tgSync = { busy:false, last:0, state:'', note:'' };
+function _tgTradeList(){
+  if(activePortfolio==='TG') return trades;
+  if(!_portfolioStash.TG) _portfolioStash.TG = _emptyPortfolio();
+  if(!Array.isArray(_portfolioStash.TG.trades)) _portfolioStash.TG.trades = [];
+  return _portfolioStash.TG.trades;
+}
+// Chronological key: trading date, then entry time (after-midnight entries belong to the same session).
+function _tgSortKey(t){
+  const m=String(t.entryTime||'').match(/^(\d{1,2}):(\d{2})/); let h=m?+m[1]:12; const mi=m?+m[2]:0; if(m && h<6) h+=24;
+  return String(t.date||'')+' '+String(h).padStart(2,'0')+':'+String(mi).padStart(2,'0');
+}
+function _tgMakeTrade(s){
+  const wl = (s.pnl===0 || s.buy===s.sell) ? 'BE' : (s.pnl>0 ? 'W' : 'L');
+  const ny = t => { try { return (bkkToNY(t, s.date)||{}).time || ''; } catch(e){ return ''; } };
+  return { date:s.date, ticker:s.ticker, setup:'—', setupIds:[], setupNames:[], thesis:'', plannedRR:'', actualRR:'', rrPot:'',
+    pnl:s.pnl, wl, entryTime:s.entry||'', exitTime:s.exit||'', potentialExitTime:'', entryTimeNY:s.entry?ny(s.entry):'', exitTimeNY:s.exit?ny(s.exit):'',
+    checks:{}, criteria:[], mistakes:[], goalResults:{}, images:[],
+    source:'sheet', sheetKey:s.key, sheet:{ pnl:s.pnl, strategy:s.strategy||'', buy:s.buy, sell:s.sell, shares:s.shares, comm:s.comm, pct:s.pct||'' } };
+}
+function renderTgSheetStatus(){
+  const el=document.getElementById('tg-sheet-status'); if(!el) return;
+  if(activePortfolio!=='TG'){ el.style.display='none'; return; }
+  el.style.display='flex';
+  const n=trades.filter(t=>t.sheetKey).length;
+  let msg;
+  if(_tgSync.busy) msg='Reading the firm sheet…';
+  else if(_tgSync.state==='restart') msg='<span style="color:var(--red)">Sheet sync is not switched on yet — restart the dashboard (relaunch it) to enable it.</span>';
+  else if(_tgSync.state==='error') msg='<span style="color:var(--red)">Could not read the sheet'+(_tgSync.note?' ('+_escHtml(_tgSync.note)+')':'')+'. Will retry.</span>';
+  else msg=n+' trade'+(n===1?'':'s')+' from the firm sheet'+(_tgSync.last?' · checked '+new Date(_tgSync.last).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}):'')+(_tgSync.note?' · '+_escHtml(_tgSync.note):'');
+  el.innerHTML=`<button onclick="syncTgSheetTrades(true)" title="Read Pete's trades from the firm sheet now (read-only)" style="background:transparent;border:0.5px solid var(--border2);color:var(--muted);border-radius:6px;padding:5px 12px;font-size:11px;font-family:var(--fb);cursor:pointer;white-space:nowrap"${_tgSync.busy?' disabled':''}><i class="ti ti-refresh"></i> Sync from sheet</button><span>${msg}</span>`;
+}
+async function syncTgSheetTrades(manual){
+  if(typeof dataReady==='undefined' || !dataReady || _tgSync.busy) return;
+  const modalOpen = () => { const m=document.getElementById('trade-modal'); return !!(m && m.classList.contains('open')); };
+  if(modalOpen() && !manual) return;                // don't reshuffle the journal while a trade is being edited
+  _tgSync.busy=true; renderTgSheetStatus();
+  try{
+    // Re-read from a week before the newest imported day (recent rows can still change); first run reads everything.
+    const have=_tgTradeList().filter(t=>t.sheetKey).map(t=>t.date).sort();
+    let since=''; if(have.length){ const d=new Date(have[have.length-1]+'T12:00:00'); d.setDate(d.getDate()-7); since=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+    const r=await fetch('/api/tg-sheet-trades'+(since?('?since='+since):''),{cache:'no-store'});
+    if(!r.ok){ _tgSync.state = r.status===404 ? 'restart' : 'error'; _tgSync.note = r.status===404 ? '' : 'HTTP '+r.status; return; }
+    let j; try{ j=await r.json(); }catch(e){ _tgSync.state='restart'; _tgSync.note=''; return; }
+    if(!j || j.error){ _tgSync.state='error'; _tgSync.note=(j&&j.error)||''; return; }
+    if(modalOpen()){ _tgSync.state=''; _tgSync.note='waiting until the trade form is closed'; return; }
+    const list=_tgTradeList();
+    const byKey={}; list.forEach(t=>{ if(t.sheetKey) byKey[t.sheetKey]=t; });
+    const ignored=new Set(tgSheetIgnored);
+    let added=0, updated=0, linked=0;
+    (j.trades||[]).forEach(s=>{
+      if(!s || !s.key || ignored.has(s.key)) return;
+      const ex=byKey[s.key];
+      if(ex){   // already imported: refresh the P/L only if you haven't changed it yourself
+        const was=(ex.sheet && typeof ex.sheet.pnl==='number') ? ex.sheet.pnl : null;
+        if(was!=null && was!==s.pnl && parseFloat(ex.pnl)===was){ ex.pnl=s.pnl; ex.sheet.pnl=s.pnl; ex.wl=(s.pnl===0||s.buy===s.sell)?'BE':(s.pnl>0?'W':'L'); if(s.exit && !ex.exitTime) ex.exitTime=s.exit; updated++; }
+        return;
+      }
+      const hand=list.find(t=>!t.sheetKey && t.date===s.date && String(t.ticker||'').toUpperCase()===s.ticker &&
+        ((s.entry && String(t.entryTime||'').slice(0,5)===s.entry) || Math.abs((parseFloat(t.pnl)||0)-s.pnl)<=1));
+      if(hand){ hand.sheetKey=s.key; byKey[s.key]=hand; linked++; return; }   // logged by hand already — keep yours
+      // Slot the new trade into date/time order WITHOUT reordering anything already in the journal:
+      // it goes right after the last existing trade that is not later than it.
+      const nt=_tgMakeTrade(s), nk=_tgSortKey(nt); let at=list.length; while(at>0 && _tgSortKey(list[at-1])>nk) at--;
+      list.splice(at,0,nt); byKey[s.key]=nt; added++;
+    });
+    _tgSync.state=''; _tgSync.last=Date.now();
+    _tgSync.note = (added||updated) ? ((added?added+' new':'')+(added&&updated?', ':'')+(updated?updated+' updated':'')) : '';
+    if(added||updated||linked){
+      if(activePortfolio==='TG'){ try{ _renderActivePortfolio(); }catch(e){} }
+      if(typeof scheduleSave==='function') scheduleSave();
+    }
+  }catch(e){ _tgSync.state='error'; _tgSync.note=String(e && e.message || e); }
+  finally{ _tgSync.busy=false; renderTgSheetStatus(); }
+}
+setInterval(()=>{ try{ syncTgSheetTrades(false); }catch(e){} }, 30*60*1000);
+
 function collectData() {
   return {
     activePortfolio: activePortfolio,
     customPortfolios: customPortfolios,
+    tgSheetIgnored: tgSheetIgnored,
     inactivePortfolios: (function(){ const o={}; for(const p of _PORTFOLIO_NAMES){ if(p!==activePortfolio) o[p] = _portfolioStash[p] || _emptyPortfolio(); } return o; })(),
     trades: trades,
     goals: goals,
@@ -8467,6 +8575,7 @@ async function loadSavedData() {
       ? d.customPortfolios.filter(c => c && /^[A-Za-z0-9_]+$/.test(c.key || '')).map(c => ({ key: c.key, label: String(c.label || c.key) }))
       : [];
     customPortfolios.forEach(c => _registerPortfolio(c.key, c.label));
+    tgSheetIgnored = Array.isArray(d.tgSheetIgnored) ? d.tgSheetIgnored.filter(k => typeof k === 'string') : [];
     activePortfolio = _PORTFOLIO_NAMES.includes(d.activePortfolio) ? d.activePortfolio : 'TG';
     for (const p of _PORTFOLIO_NAMES) _portfolioStash[p] = null;
     if (d.inactivePortfolios && typeof d.inactivePortfolios === 'object') {
@@ -8495,6 +8604,8 @@ async function loadSavedData() {
 
     try { updateDailyStopBanner(); } catch(e) {}
     dataReady = true; // data is now safely loaded — saving is allowed from here on
+    try { renderTgSheetStatus(); } catch(e) {}
+    setTimeout(() => { try { syncTgSheetTrades(false); } catch(e) {} }, 2500);   // pull Pete's trades from the firm sheet into TechGlobe
     try { renderSessionPanel(); } catch(e) {} // populate the bottom-left session setups now trades exist
     console.log('✅ Dashboard data loaded from server.');
   } catch(e) {
@@ -8575,6 +8686,11 @@ saveTrade = function() {
   }
   const editIdx = modal._editIndex;
   const editing = (editIdx !== null && editIdx !== undefined && editIdx >= 0);
+  // Editing a trade that came from (or is matched to) the firm sheet: keep its link to the sheet
+  // row, otherwise the next sync would add it a second time.
+  if (editing && !isTod && trades[editIdx] && trades[editIdx].sheetKey) {
+    const _old = trades[editIdx]; obj.sheetKey = _old.sheetKey; if (_old.source) obj.source = _old.source; if (_old.sheet) obj.sheet = _old.sheet;
+  }
   if (editing) {
     if (isTod) todTrades[editIdx] = obj; else trades[editIdx] = obj;
   } else {

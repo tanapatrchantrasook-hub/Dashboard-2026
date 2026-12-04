@@ -1124,6 +1124,107 @@ app.get('/api/market-cycle', async (req, res) => {
   res.json({ quotes: out, syncedAt: Date.now() });
 });
 
+// ── TECHGLOBE SHEET → TRADE JOURNAL (read-only, one-way) ──────
+// Reads one trader's closed trades from the firm's day-by-day "รายไม้" tabs so the dashboard
+// can add them to the TechGlobe Trade Journal. Strictly READ-ONLY: it only ever GETs the
+// sheet's CSV export; nothing is written back. The sheet must be link-viewable.
+const TG_SHEET_ID = '1Cwy7NHf35HHzgmFtW0nDw4raUgWKrhNwhP3m24BUm7A';
+const _TG_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+function _tgCsv(s) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < s.length; i++) { const ch = s[i];
+    if (q) { if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else { if (ch === '"') q = true; else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else if (ch === '\r') {} else cell += ch; } }
+  if (cell.length || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+function _tgNum(s) { s = String(s || '').replace(/,/g, '').replace(/%/g, '').trim(); const n = parseFloat(s); return isFinite(n) ? n : null; }
+function _tgIso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+// Fetch one tab by NAME (works for hidden tabs too). Google answers an unknown name with some
+// other default tab, so a real day-tab is recognised by its "ทีม /ผู้รับผิดชอบ" header row.
+async function _tgFetchTab(name) {
+  const u = 'https://docs.google.com/spreadsheets/d/' + TG_SHEET_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(name) + '&_cb=' + Date.now();
+  const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0', 'Cache-Control': 'no-cache' } });
+  if (!r.ok) throw new Error('sheet HTTP ' + r.status);
+  const t = await r.text();
+  if (/^\s*(<!DOCTYPE|<html)/i.test(t.slice(0, 200))) throw new Error('sheet not readable (link sharing must allow viewing)');
+  const rows = _tgCsv(t);
+  return rows.some(x => /ทีม\s*\/\s*ผู้รับผิดชอบ/.test(x[0] || '')) ? rows : null;
+}
+// Pull a trader's CLOSED trades out of one day-tab. Columns: C ticker, D note, E buy, F shares,
+// H sell, L gross P/L, AA commission, AB Net P/L, AC P/L %, AJ entry time, AK exit time, B strategy.
+// The right-hand block can shift a column when a team inserts a spacer, so the shift is found by
+// testing which offset makes Net P/L ≈ (sell − buy) × shares + commission on that tab's rows.
+function _tgParse(rows, iso, traderRe) {
+  const mine = rows.filter(r => traderRe.test(r[0] || '') && /^[A-Z]{1,6}$/.test((r[2] || '').trim()));
+  if (!mine.length) return [];
+  const fits = off => mine.filter(r => { const b = _tgNum(r[4]), sh = _tgNum(r[5]), s = _tgNum(r[7]), c = _tgNum(r[26 + off]) || 0, n = _tgNum(r[27 + off]);
+    return b != null && sh != null && s && n != null && Math.abs((s - b) * sh + c - n) <= Math.max(1, Math.abs(n) * 0.03); }).length;
+  let off = 0, best = fits(0);
+  [1, -1, 2, -2].forEach(o => { const f = fits(o); if (f > best) { best = f; off = o; } });
+  const hhmm = v => { const m = String(v || '').trim().match(/^(\d{1,2}):(\d{2})/); return m ? String(+m[1]).padStart(2, '0') + ':' + m[2] : ''; };
+  const out = [], seen = {};
+  mine.forEach(r => {
+    const buy = _tgNum(r[4]), shares = _tgNum(r[5]), sell = _tgNum(r[7]), net = _tgNum(r[27 + off]);
+    if (!sell || net == null || !shares) return;            // still open / not filled in yet
+    const sym = r[2].trim(), entry = hhmm(r[35 + off]), exit = hhmm(r[36 + off]);
+    let key = [iso, sym, buy, shares, entry].join('|');
+    seen[key] = (seen[key] || 0) + 1; if (seen[key] > 1) key += '#' + seen[key];   // two identical fills the same minute
+    out.push({ key, date: iso, ticker: sym, strategy: String(r[1] || '').trim(), note: String(r[3] || '').trim(),
+      buy, sell, shares, gross: _tgNum(r[11]), comm: _tgNum(r[26 + off]), pnl: Math.round(net * 100) / 100,
+      pct: String(r[28 + off] || '').trim(), entry, exit });
+  });
+  return out;
+}
+const _tgDayCache = {};   // iso -> { ts, exists, trades }
+async function _tgDay(iso, traderRe) {
+  const d = new Date(iso + 'T12:00:00'), ageDays = Math.round((Date.now() - d.getTime()) / 86400000);
+  const c = _tgDayCache[iso];
+  // Recent days are re-read often (they're still being filled in); older ones rarely change.
+  const ttl = c && c.exists ? (ageDays <= 1 ? 2 * 60 * 1000 : 6 * 3600 * 1000) : (ageDays <= 3 ? 10 * 60 * 1000 : 24 * 3600 * 1000);
+  if (c && Date.now() - c.ts < ttl) return c;
+  const dd = d.getDate(), mon = _TG_MONTHS[d.getMonth()], yy = String(d.getFullYear()).slice(-2);
+  // Tab names vary: "04 December 26", "4 December 26", and occasionally "16July 26".
+  const names = (dd < 10 ? ['0' + dd + ' ' + mon + ' ' + yy, dd + ' ' + mon + ' ' + yy] : [dd + ' ' + mon + ' ' + yy]).concat([dd + mon + ' ' + yy]);
+  let best = null;
+  for (const nm of names) {
+    const rows = await _tgFetchTab(nm + ' (รายไม้)');
+    if (rows) { const n = rows.filter(r => /^[A-Z]{1,6}$/.test((r[2] || '').trim())).length; if (!best || n > best.n) best = { rows, n }; }
+  }
+  const res = { ts: Date.now(), exists: !!best, trades: best ? _tgParse(best.rows, iso, traderRe) : [] };
+  _tgDayCache[iso] = res;
+  return res;
+}
+// GET /api/tg-sheet-trades[?since=YYYY-MM-DD] → { trades:[…], tabs, from, to }
+// With `since` it reads that day → today. Without it, it walks back from today and stops once it
+// has passed 40 days in a row with no day-tab (i.e. the start of what the sheet still holds).
+app.get('/api/tg-sheet-trades', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const traderRe = /\(\s*Pete\s*\)|^\s*Pete\b|พีท/i;
+  try {
+    const today = new Date(); today.setHours(12, 0, 0, 0);
+    const since = /^\d{4}-\d{2}-\d{2}$/.test(req.query.since || '') ? req.query.since : '';
+    const days = [];
+    if (since) { for (let d = new Date(since + 'T12:00:00'); d <= today; d.setDate(d.getDate() + 1)) days.push(_tgIso(d)); }
+    const found = [];
+    const readBatch = async list => { const r = await Promise.all(list.map(iso => _tgDay(iso, traderRe).then(x => ({ iso, x })))); r.forEach(o => { if (o.x.exists) found.push(o); }); return r; };
+    if (since) { for (let i = 0; i < days.length; i += 8) await readBatch(days.slice(i, i + 8)); }
+    else {
+      let d = new Date(today), missRun = 0, guard = 0;
+      while (missRun < 40 && guard < 800) {
+        const batch = []; for (let k = 0; k < 8; k++) { batch.push(_tgIso(d)); d.setDate(d.getDate() - 1); guard++; }
+        const r = await readBatch(batch);
+        r.forEach(o => { missRun = o.x.exists ? 0 : missRun + 1; });   // batch is newest → oldest
+      }
+    }
+    found.sort((a, b) => a.iso.localeCompare(b.iso));
+    const trades = []; found.forEach(o => o.x.trades.forEach(t => trades.push(t)));
+    res.json({ trades, tabs: found.length, from: found.length ? found[0].iso : null, to: found.length ? found[found.length - 1].iso : null, syncedAt: Date.now() });
+  } catch (e) { res.json({ error: e.message }); }
+});
+
 // ── SERVE DASHBOARD ───────────────────────────────────────────
 app.get('/', (req, res) => {
   // Never cache the dashboard HTML so updates always show on reload
