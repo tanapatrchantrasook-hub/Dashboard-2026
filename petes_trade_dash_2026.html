@@ -5443,7 +5443,9 @@ function renderTallyStrip(key){
   if(!Array.isArray(tallyStrips[key]) || !tallyStrips[key].length) tallyStrips[key]=[_tnBlank()];
   tallyStrips[key] = tallyStrips[key].map(_tnNorm);
   const list=tallyStrips[key], multi=list.length>1;
-  const rows = list.map((o,i)=>`<div class="notes-strip-row">${multi?'<span class="notes-strip-dot">•</span>':''}`+
+  // The bullet is always there (hidden on a single-row strip) so the labels and tick boxes of
+  // every tally strip line up, whether a strip has one row or several.
+  const rows = list.map((o,i)=>`<div class="notes-strip-row"><span class="notes-strip-dot"${multi?'':' style="visibility:hidden"'}>•</span>`+
     `<input class="notes-strip-left" value="${esc(o.l)}" placeholder="Label" oninput="_piInput('${key}',this,${i},'l')">`+
     `<span class="tn-tally"><button class="tn-box tn-yes" onclick="piTick('${key}',${i},'y',1)" oncontextmenu="return piTick('${key}',${i},'y',-1)" title="Yes — click to add 1, right-click to take 1 off">✓</button><span class="tn-cnt tn-cy">${o.y||''}</span>`+
     `<button class="tn-box tn-no" onclick="piTick('${key}',${i},'n',1)" oncontextmenu="return piTick('${key}',${i},'n',-1)" title="No — click to add 1, right-click to take 1 off">✗</button><span class="tn-cnt tn-cn">${o.n||''}</span></span>`+
