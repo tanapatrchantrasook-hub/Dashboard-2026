@@ -392,6 +392,7 @@ input[type=file]{display:none}
   <div id="watch-strip" class="watch-strip"></div>
   <div id="notes-strip" class="notes-strip"></div>
   <div id="psych-strip" class="notes-strip"></div>
+  <div id="exp-strip" class="notes-strip"></div>
 
   <!-- TRADE LOG & JOURNAL -->
   <div class="page active" id="page-tradelog">
@@ -586,6 +587,10 @@ input[type=file]{display:none}
           <div class="chart-title">Trades of the Day — Wins by Session (BKK)</div>
           <div id="session-stats-tod"></div>
         </div>
+      </div>
+      <div class="chart-card" id="psych-perf-card" style="margin-top:14px">
+        <div class="chart-title">Psychology &amp; Expectancy <span style="color:rgba(255,255,255,0.3);font-size:10px;text-transform:none;letter-spacing:0">(your ticks + logged trades)</span></div>
+        <div id="psych-perf-content"></div>
       </div>
       <div class="chart-card" id="missed-trades-card" style="margin-top:14px">
         <div class="chart-title">Missed Trades — Reasons <span style="color:rgba(255,255,255,0.3);font-size:10px;text-transform:none;letter-spacing:0">(Trades of the Day)</span></div>
@@ -1576,6 +1581,7 @@ function switchPage(key){
     setTimeout(renderMissedTradesPerf,60);
     setTimeout(renderSetupPerformance,65);
     setTimeout(renderBreakEven,66);
+    setTimeout(()=>{ try{ renderPsychPerf(); }catch(e){} },70);
     setTimeout(()=>{renderSessionStats(trades,'session-stats-journal');renderSessionStats(todTrades,'session-stats-tod');},70);
     setTimeout(_syncChartArrows,160);
   }
@@ -5357,7 +5363,7 @@ function topNoteRemoveRow(i){
   if(typeof scheduleSave==='function') scheduleSave();
 }
 function renderNotesStrip(){
-  try { renderPsychStrip(); } catch(e) {}
+  try { renderTallyStrips(); } catch(e) {}
   const el=document.getElementById('notes-strip'); if(!el) return;
   const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   if(!Array.isArray(topNoteRows) || !topNoteRows.length) topNoteRows=[''];
@@ -5372,13 +5378,18 @@ function renderNotesStrip(){
   el.querySelectorAll('.notes-strip-ta').forEach(_topNotesAutosize);
 }
 
-// PSYCHOLOGY IMPROVEMENT strip (under NOTES): each row has a LEFT label (e.g. "R:R"), a yes/no
-// tally (tick boxes that count up), and a RIGHT sentence. Rows are objects: { l, r, y, n }.
-let psychImpRows = [{ l:'', r:'', y:0, n:0 }];
+// TALLY strips under NOTES — "Psychology Worked On" and "Expectancy". Same behaviour for both:
+// each row has a LEFT label (e.g. "R:R"), a yes/no tally (tick boxes that count up; right-click
+// takes one off), and a RIGHT sentence. Rows are objects: { l, r, y, n }.
+const _TALLY_CFG = {
+  psych: { el:'psych-strip', title:'PSYCHOLOGY WORKED ON', name:'Psychology Worked On', icon:'ti-brain',  ph:'What to do / remember…' },
+  exp:   { el:'exp-strip',   title:'EXPECTANCY',           name:'Expectancy',           icon:'ti-target', ph:'What you expect / the rule…' }
+};
+const tallyStrips = { psych:[{ l:'', r:'', y:0, n:0 }], exp:[{ l:'', r:'', y:0, n:0 }] };
 function _tnBlank(){ return { l:'', r:'', y:0, n:0 }; }
 function _tnNorm(o){ o=o||{}; return { l:String(o.l||''), r:String(o.r||''), y:Math.max(0,parseInt(o.y)||0), n:Math.max(0,parseInt(o.n)||0) }; }
 function _tnEmpty(o){ return !(o && ((o.l||'').trim() || (o.r||'').trim() || o.y || o.n)); }
-// Turn a plain-text row into {l,r,y,n} (used once, to move older notes rows into this strip): a run
+// Turn a plain-text row into {l,r,y,n} (used once, to move older notes rows into a strip): a run
 // of 3+ spaces splits left from right, and a hand-typed tally on the left ("R:R = X O O": X = yes,
 // O = no) becomes the counts. A plain sentence stays a plain note (empty label, no counts).
 function _tnFromString(s){
@@ -5390,58 +5401,162 @@ function _tnFromString(s){
   if(!m && !c){ r=l; l=''; }
   return { l:l.trim(), r:r.trim(), y, n };
 }
-function _piInput(el, i, field){
-  if(!psychImpRows[i]) return;
-  psychImpRows[i][field] = el.value;
-  if(field==='r') _topNotesAutosize(el);
+function _tallyChanged(){
   if(typeof scheduleSave==='function') scheduleSave();
+  try{ const pp=document.getElementById('page-perf'); if(pp && pp.classList.contains('active')) renderPsychPerf(); }catch(e){}
+}
+function _piInput(key, el, i, field){
+  const rows=tallyStrips[key]; if(!rows || !rows[i]) return;
+  rows[i][field] = el.value;
+  if(field==='r') _topNotesAutosize(el);
+  _tallyChanged();
 }
 // Tick a yes/no box: each click adds 1 to that count; right-click takes 1 off (to undo a mis-click).
-function piTick(i, which, delta){
-  const o=psychImpRows[i]; if(!o) return false;
+function piTick(key, i, which, delta){
+  const o=(tallyStrips[key]||[])[i]; if(!o) return false;
   o[which] = Math.max(0, (o[which]||0) + delta);
-  renderPsychStrip();
-  if(typeof scheduleSave==='function') scheduleSave();
+  renderTallyStrip(key); _tallyChanged();
   return false;
 }
-function piResetCounts(){
-  if(!psychImpRows.some(o=>o.y||o.n)) return;
-  if(!confirm('Reset all yes/no counts to 0? (Your rows stay.)')) return;
-  psychImpRows.forEach(o=>{ o.y=0; o.n=0; });
-  renderPsychStrip();
-  if(typeof scheduleSave==='function') scheduleSave();
+function piResetCounts(key){
+  const rows=tallyStrips[key]||[];
+  if(!rows.some(o=>o.y||o.n)) return;
+  if(!confirm('Reset all yes/no counts in '+_TALLY_CFG[key].name+' to 0? (Your rows stay.)')) return;
+  rows.forEach(o=>{ o.y=0; o.n=0; });
+  renderTallyStrip(key); _tallyChanged();
 }
-function piAddRow(){
-  psychImpRows.push(_tnBlank());
-  renderPsychStrip();
-  const ls=document.querySelectorAll('#psych-strip .notes-strip-left'); if(ls.length) ls[ls.length-1].focus();
+function piAddRow(key){
+  tallyStrips[key].push(_tnBlank());
+  renderTallyStrip(key);
+  const ls=document.querySelectorAll('#'+_TALLY_CFG[key].el+' .notes-strip-left'); if(ls.length) ls[ls.length-1].focus();
 }
-function piRemoveRow(i){
-  const o=psychImpRows[i];
+function piRemoveRow(key, i){
+  const rows=tallyStrips[key], o=rows[i];
   if(!_tnEmpty(o) && !confirm('Delete this row?')) return;
-  psychImpRows.splice(i,1);
-  if(!psychImpRows.length) psychImpRows=[_tnBlank()];
-  renderPsychStrip();
-  if(typeof scheduleSave==='function') scheduleSave();
+  rows.splice(i,1);
+  if(!rows.length) rows.push(_tnBlank());
+  renderTallyStrip(key); _tallyChanged();
 }
-function renderPsychStrip(){
-  const el=document.getElementById('psych-strip'); if(!el) return;
+function renderTallyStrip(key){
+  const cfg=_TALLY_CFG[key]; const el=document.getElementById(cfg.el); if(!el) return;
   const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  if(!Array.isArray(psychImpRows) || !psychImpRows.length) psychImpRows=[_tnBlank()];
-  psychImpRows = psychImpRows.map(_tnNorm);
-  const multi = psychImpRows.length>1;
-  const rows = psychImpRows.map((o,i)=>`<div class="notes-strip-row">${multi?'<span class="notes-strip-dot">•</span>':''}`+
-    `<input class="notes-strip-left" value="${esc(o.l)}" placeholder="Label (e.g. R:R)" oninput="_piInput(this,${i},'l')">`+
-    `<span class="tn-tally"><button class="tn-box tn-yes" onclick="piTick(${i},'y',1)" oncontextmenu="return piTick(${i},'y',-1)" title="Yes — click to add 1, right-click to take 1 off">✓</button><span class="tn-cnt tn-cy">${o.y||''}</span>`+
-    `<button class="tn-box tn-no" onclick="piTick(${i},'n',1)" oncontextmenu="return piTick(${i},'n',-1)" title="No — click to add 1, right-click to take 1 off">✗</button><span class="tn-cnt tn-cn">${o.n||''}</span></span>`+
-    `<textarea class="notes-strip-ta" rows="1" placeholder="What to do / remember…" oninput="_piInput(this,${i},'r')">${esc(o.r)}</textarea>`+
-    ((multi || !_tnEmpty(o)) ? `<span class="notes-strip-x" onclick="piRemoveRow(${i})" title="Delete this row">×</span>` : '')+`</div>`).join('');
-  const anyCount = psychImpRows.some(o=>o.y||o.n);
-  el.innerHTML=`<span class="notes-strip-lbl" style="white-space:normal;width:88px;line-height:1.35"><i class="ti ti-brain"></i> PSYCHOLOGY WORKED ON</span>`+
+  if(!Array.isArray(tallyStrips[key]) || !tallyStrips[key].length) tallyStrips[key]=[_tnBlank()];
+  tallyStrips[key] = tallyStrips[key].map(_tnNorm);
+  const list=tallyStrips[key], multi=list.length>1;
+  const rows = list.map((o,i)=>`<div class="notes-strip-row">${multi?'<span class="notes-strip-dot">•</span>':''}`+
+    `<input class="notes-strip-left" value="${esc(o.l)}" placeholder="Label" oninput="_piInput('${key}',this,${i},'l')">`+
+    `<span class="tn-tally"><button class="tn-box tn-yes" onclick="piTick('${key}',${i},'y',1)" oncontextmenu="return piTick('${key}',${i},'y',-1)" title="Yes — click to add 1, right-click to take 1 off">✓</button><span class="tn-cnt tn-cy">${o.y||''}</span>`+
+    `<button class="tn-box tn-no" onclick="piTick('${key}',${i},'n',1)" oncontextmenu="return piTick('${key}',${i},'n',-1)" title="No — click to add 1, right-click to take 1 off">✗</button><span class="tn-cnt tn-cn">${o.n||''}</span></span>`+
+    `<textarea class="notes-strip-ta" rows="1" placeholder="${cfg.ph}" oninput="_piInput('${key}',this,${i},'r')">${esc(o.r)}</textarea>`+
+    ((multi || !_tnEmpty(o)) ? `<span class="notes-strip-x" onclick="piRemoveRow('${key}',${i})" title="Delete this row">×</span>` : '')+`</div>`).join('');
+  const anyCount = list.some(o=>o.y||o.n);
+  el.innerHTML=`<span class="notes-strip-lbl" style="white-space:normal;width:88px;line-height:1.35"><i class="ti ${cfg.icon}"></i> ${cfg.title}</span>`+
     `<div class="notes-strip-rows">${rows}</div>`+
-    `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;margin-top:3px"><button class="notes-strip-add" style="margin-top:0" onclick="piAddRow()" title="Add another row">+</button>`+
-    (anyCount?`<button class="notes-strip-add" style="margin-top:0;font-size:12px" onclick="piResetCounts()" title="Reset all yes/no counts to 0">↺</button>`:'')+`</div>`;
+    `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;margin-top:3px"><button class="notes-strip-add" style="margin-top:0" onclick="piAddRow('${key}')" title="Add another row">+</button>`+
+    (anyCount?`<button class="notes-strip-add" style="margin-top:0;font-size:12px" onclick="piResetCounts('${key}')" title="Reset all yes/no counts to 0">↺</button>`:'')+`</div>`;
   el.querySelectorAll('.notes-strip-ta').forEach(_topNotesAutosize);
+}
+function renderTallyStrips(){ Object.keys(_TALLY_CFG).forEach(renderTallyStrip); }
+
+// ── PERFORMANCE & STATS → "Psychology & Expectancy" ────────────────────────────────────
+// Puts the two tally strips next to what the LOGGED data says (active portfolio):
+//  • expectancy worked out from Trade Journal P/L,
+//  • each tally row beside its closest logged counterpart (trade checklist tick, Daily
+//    Report Card management tick, or missed-trade reason) with a combined yes-rate,
+//  • the Trade Management checklist ticks across all logged trades.
+const _TRADE_CHECK_LABELS = ['Stock Selection','Setup Idea / Bias / Pattern Recognition','Letting Trade Play Out','RR Target Reached','RR Potential Greater than Actual RR'];
+function _loggedCounterparts(){
+  const chk = i => ({ src:'Trade checklist — '+_TRADE_CHECK_LABELS[i], unit:'trades',
+    y:trades.filter(t=>t.checks&&t.checks[i]==='Y').length, n:trades.filter(t=>t.checks&&t.checks[i]==='N').length });
+  const mgLabels={}; (typeof RC_MGMT_ROWS!=='undefined'?RC_MGMT_ROWS:[]).forEach(r=>mgLabels[r.id]=r.label);
+  const mgCounts={};
+  Object.values(reportCards).forEach(c=>{ if(!c) return;
+    (c.mgmtRows||[]).forEach(r=>{ if(r&&r.id&&!mgLabels[r.id]) mgLabels[r.id]=r.label; });
+    Object.entries(c.mgmt||{}).forEach(([id,v])=>{ if(v==='Y'||v==='N'){ (mgCounts[id]=mgCounts[id]||{y:0,n:0})[v==='Y'?'y':'n']++; } }); });
+  const mg = id => ({ src:'Daily Report Card — '+(mgLabels[id]||id), unit:'days', y:(mgCounts[id]||{}).y||0, n:(mgCounts[id]||{}).n||0 });
+  const missed = re => { let n=0;
+    todTrades.forEach(t=>{ if((t.missedReasons||[]).some(r=>re.test(r))) n++; });
+    (typeof missedTradeLog!=='undefined'?missedTradeLog:[]).forEach(m=>{ if((m.reasons||[]).some(r=>re.test(r))) n++; });
+    return { src:'Missed trades tagged loss-averse / fear of entry', unit:'missed trades', y:0, n }; };
+  return { chk, mg, missed, mgLabels };
+}
+// Find the logged counterpart for a tally label: a few known pairings first, then a plain
+// text match against the checklist / report-card item names. Returns null when nothing fits.
+function _tallyLoggedMatch(label, L){
+  const s=String(label||'').trim(); if(!s) return null;
+  const rules=[
+    [/\br\s*[:\/]\s*r\b|risk.{0,4}reward|\brr\b/i, ()=>L.chk(3)],
+    [/stop|max\s*r\b|max\s*loss/i,                ()=>L.mg('noExceedMaxR')],
+    [/loss\s*avers|fear of entry/i,               ()=>L.missed(/loss averse|fear of entry/i)],
+    [/play out|let.{0,12}run|patien/i,            ()=>L.chk(2)],
+    [/\bplan\b/i,                                 ()=>L.mg('followedplan')],
+    [/selection/i,                                ()=>L.chk(0)]
+  ];
+  for(const [re,fn] of rules){ if(re.test(s)) return fn(); }
+  const norm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim(); const ns=norm(s);
+  if(ns.length>=4){
+    for(let i=0;i<_TRADE_CHECK_LABELS.length;i++){ const c=norm(_TRADE_CHECK_LABELS[i]); if(c.includes(ns)||ns.includes(c)) return L.chk(i); }
+    for(const id in L.mgLabels){ const c=norm(L.mgLabels[id]); if(c && (c.includes(ns)||ns.includes(c))) return L.mg(id); }
+  }
+  return null;
+}
+function renderPsychPerf(){
+  const el=document.getElementById('psych-perf-content'); if(!el) return;
+  const esc=_escHtml;
+  const pfName=(typeof _pfLabel==='function')?_pfLabel(activePortfolio):activePortfolio;
+  const money=v=>(v<0?'−':'')+'$'+Math.abs(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+  const pct=(y,n)=> (y+n) ? Math.round(y/(y+n)*100) : null;
+  const bar=p=> p==null ? '' : `<span style="display:inline-block;width:70px;height:6px;background:rgba(255,255,255,0.08);border-radius:3px;overflow:hidden;vertical-align:middle;margin-right:7px"><span style="display:block;height:100%;width:${p}%;background:${p>=60?'var(--green)':p>=40?'var(--accent2)':'var(--red)'}"></span></span>`;
+  const yn=(y,n)=>`<span style="color:var(--green);font-weight:700">✓ ${y}</span> <span style="color:var(--muted)">/</span> <span style="color:var(--red);font-weight:700">✗ ${n}</span>`;
+  const pc=p=> p==null ? '<span style="color:var(--muted)">—</span>' : `${bar(p)}<span style="font-family:var(--fd);font-weight:700">${p}%</span>`;
+  const sub=t=>`<div style="font-size:10px;color:var(--muted);letter-spacing:0.08em;text-transform:uppercase;margin:16px 0 8px;border-top:0.5px solid var(--border);padding-top:12px">${t}</div>`;
+
+  // 1) Expectancy from logged Trade Journal P/L
+  const wins=trades.filter(t=>t.wl==='W'), losses=trades.filter(t=>t.wl==='L'), decided=wins.length+losses.length;
+  const sum=a=>a.reduce((s,t)=>s+(parseFloat(t.pnl)||0),0);
+  let expHtml;
+  if(!decided){ expHtml='<div style="color:var(--muted);font-size:12px;padding:6px 0">No wins or losses logged in this portfolio yet.</div>'; }
+  else {
+    const wr=wins.length/decided, avgW=wins.length?sum(wins)/wins.length:0, avgL=losses.length?Math.abs(sum(losses)/losses.length):0;
+    const expd=wr*avgW-(1-wr)*avgL, payoff=avgL?avgW/avgL:null, beWr=payoff!=null?1/(1+payoff):null;
+    const gp=sum(wins), gl=Math.abs(sum(losses)), pf=gl?gp/gl:null;
+    const tile=(v,l,c,t)=>`<div title="${t||''}" style="background:var(--surface);border:0.5px solid var(--border2);border-radius:8px;padding:10px 12px"><div style="font-family:var(--fd);font-size:18px;font-weight:800;color:${c||'var(--text)'}">${v}</div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;margin-top:3px">${l}</div></div>`;
+    expHtml=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px">`
+      + tile(money(expd),'Expectancy / trade', expd>=0?'var(--green)':'var(--red)','Win rate × average win − loss rate × average loss')
+      + tile(avgL?((expd/avgL)>=0?'+':'−')+Math.abs(expd/avgL).toFixed(2)+'R':'—','≈ in R', expd>=0?'var(--green)':'var(--red)','Expectancy divided by your average loss (treating the average loss as 1R)')
+      + tile(Math.round(wr*100)+'%','Win rate','var(--text)',wins.length+' wins / '+losses.length+' losses')
+      + tile(money(avgW),'Average win','var(--green)')
+      + tile(money(-avgL),'Average loss','var(--red)')
+      + tile(payoff!=null?payoff.toFixed(2)+' : 1':'—','Payoff ratio','var(--accent2)','Average win ÷ average loss')
+      + tile(beWr!=null?Math.round(beWr*100)+'%':'—','Win rate needed','var(--text)','Win rate needed to break even at this payoff ratio')
+      + tile(pf!=null?pf.toFixed(2):'—','Profit factor','var(--text)','Gross profit ÷ gross loss')
+      + `</div>`;
+  }
+
+  // 2) Tally rows beside their logged counterpart
+  const L=_loggedCounterparts();
+  const stripTable=key=>{
+    const rows=(tallyStrips[key]||[]).filter(o=>!_tnEmpty(o));
+    if(!rows.length) return `<div style="color:var(--muted);font-size:12px;padding:4px 0 2px">Nothing in ${_TALLY_CFG[key].name} yet — add rows in the strip at the top of the page.</div>`;
+    const body=rows.map(o=>{ const m=_tallyLoggedMatch(o.l, L); const has=m && (m.y+m.n)>0;
+      return `<tr>
+        <td><div style="font-weight:700">${esc(o.l||'—')}</div>${o.r?`<div style="font-size:11px;color:var(--muted);margin-top:2px;line-height:1.45">${esc(o.r)}</div>`:''}</td>
+        <td style="white-space:nowrap;font-family:var(--fd)">${yn(o.y,o.n)}</td>
+        <td style="white-space:nowrap">${pc(pct(o.y,o.n))}</td>
+        <td>${m?`<div style="white-space:nowrap;font-family:var(--fd)">${yn(m.y,m.n)} <span style="color:var(--muted);font-size:10px">${m.unit}</span></div><div style="font-size:10px;color:var(--muted);margin-top:2px">${esc(m.src)}</div>`:'<span style="color:var(--muted);font-size:11px">no matching logged item</span>'}</td>
+        <td style="white-space:nowrap">${has?pc(pct(o.y+m.y,o.n+m.n)):'<span style="color:var(--muted)">—</span>'}</td>
+      </tr>`; }).join('');
+    return `<div style="overflow-x:auto"><table class="log-table" style="width:100%;min-width:720px"><thead><tr><th>${_TALLY_CFG[key].name}</th><th>Your ticks</th><th>Yes rate</th><th>From your logs</th><th>Combined yes rate</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  };
+
+  // 3) Trade Management checklist across logged trades
+  const chkRows=_TRADE_CHECK_LABELS.map((lbl,i)=>{ const c=L.chk(i); return `<tr><td>${esc(lbl)}</td><td style="white-space:nowrap;font-family:var(--fd)">${yn(c.y,c.n)}</td><td style="white-space:nowrap">${pc(pct(c.y,c.n))}</td></tr>`; }).join('');
+
+  el.innerHTML = `<div style="font-size:11px;color:var(--muted);margin:-6px 0 12px;line-height:1.5">Ticks are your running totals from the strips at the top of the page (all portfolios, since the last reset). Logged figures come from the <b style="color:var(--text)">${esc(pfName)}</b> portfolio's Trade Journal, Trades of the Day and Daily Report Cards.</div>`
+    + `<div style="font-size:10px;color:var(--muted);letter-spacing:0.08em;text-transform:uppercase;margin-bottom:8px">Expectancy from logged trades</div>` + expHtml
+    + sub('Psychology Worked On — your ticks and your logs') + stripTable('psych')
+    + sub('Expectancy — your ticks and your logs') + stripTable('exp')
+    + sub('Trade Management checklist across logged trades') + (trades.length ? `<div style="overflow-x:auto"><table class="log-table" style="width:100%;min-width:480px"><thead><tr><th>Checklist item</th><th>Trades ticked</th><th>Yes rate</th></tr></thead><tbody>${chkRows}</tbody></table></div>` : '<div style="color:var(--muted);font-size:12px">No trades logged yet.</div>');
 }
 let watchMode = 'daily';
 let watchEditIndex = null; // null = adding new; number = editing that row
@@ -7863,7 +7978,7 @@ function _renderActivePortfolio(){
   try{
     const pp=document.getElementById('page-perf');
     if(pp && pp.classList.contains('active')){
-      renderPerformance(); renderMissedTradesPerf(); renderSetupPerformance(); renderBreakEven();
+      renderPerformance(); renderMissedTradesPerf(); renderSetupPerformance(); renderBreakEven(); renderPsychPerf();
       renderSessionStats(trades,'session-stats-journal'); renderSessionStats(todTrades,'session-stats-tod');
     }
   }catch(e){}
@@ -7964,7 +8079,8 @@ function collectData() {
     watchlists: watchlists,
     topNotes: topNotes,
     topNoteRows: topNoteRows.filter(r => r && r.trim()),          // NOTES strip rows (plain text)
-    psychImpRows: psychImpRows.filter(o => !_tnEmpty(o)),         // Psychology Improvement rows {l,r,y,n}
+    psychImpRows: tallyStrips.psych.filter(o => !_tnEmpty(o)),    // Psychology Worked On rows {l,r,y,n}
+    expectancyRows: tallyStrips.exp.filter(o => !_tnEmpty(o)),    // Expectancy rows {l,r,y,n}
     pbStore: pbStore,
     tmCommitStore: tmCommitStore,
     tmSetupSpecific: tmSetupSpecific,
@@ -8145,7 +8261,7 @@ async function loadSavedData() {
     const _strRows = Array.isArray(d.topNoteRows) ? d.topNoteRows.filter(r => typeof r === 'string') : [];
     if (Array.isArray(d.psychImpRows)) {
       // Current format: NOTES rows are plain text, Psychology Improvement rows are their own list.
-      psychImpRows = d.psychImpRows.filter(o => o && typeof o === 'object').map(_tnNorm);
+      tallyStrips.psych = d.psychImpRows.filter(o => o && typeof o === 'object').map(_tnNorm);
       topNoteRows = _strRows.length ? _strRows : [topNotes || ''];
     } else {
       // One-time split of older notes: rows with a label or a tally move to Psychology Improvement,
@@ -8153,12 +8269,14 @@ async function loadSavedData() {
       const _items = (Array.isArray(d.topNoteItems) && d.topNoteItems.length) ? d.topNoteItems.filter(o => o && typeof o === 'object').map(_tnNorm)
                    : _strRows.length ? _strRows.map(_tnFromString)
                    : (topNotes ? [_tnFromString(topNotes)] : []);
-      psychImpRows = _items.filter(o => o.l || o.y || o.n);
+      tallyStrips.psych = _items.filter(o => o.l || o.y || o.n);
       topNoteRows = _items.filter(o => !(o.l || o.y || o.n) && o.r).map(o => o.r);
       _topNotesSync();
     }
     if (!topNoteRows.length) topNoteRows = [''];
-    if (!psychImpRows.length) psychImpRows = [_tnBlank()];
+    if (!tallyStrips.psych.length) tallyStrips.psych = [_tnBlank()];
+    tallyStrips.exp = Array.isArray(d.expectancyRows) ? d.expectancyRows.filter(o => o && typeof o === 'object').map(_tnNorm) : [];
+    if (!tallyStrips.exp.length) tallyStrips.exp = [_tnBlank()];
     try { renderNotesStrip(); } catch(e) {}
     // Restore playbook gallery images
     if (d.pbStore) {
