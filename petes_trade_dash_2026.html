@@ -2221,11 +2221,15 @@ function renderPerformance(){
   const sbInput = document.getElementById('perf-start-balance');
   if (sbInput && document.activeElement !== sbInput) sbInput.value = tradingSettings.startingBalance || '';
   let cum = startBal;
-  const eqL = ['Start', ...trades.map(t=>fmtDMY(t.date)||'—')];
-  const eqD = [parseFloat(startBal.toFixed(2)), ...trades.map(t=>{cum+=(t.pnl||0);return parseFloat(cum.toFixed(2));})];
+  // Plot in date order (then entry time), not the order trades were added to the journal.
+  const _eqT = trades.slice().sort((a,b)=>{ const d=(a.date||'').localeCompare(b.date||''); return d!==0 ? d : (a.entryTime||'').localeCompare(b.entryTime||''); });
+  const eqL = ['Start', ..._eqT.map(t=>fmtDMY(t.date)||'—')];
+  const eqD = [parseFloat(startBal.toFixed(2)), ..._eqT.map(t=>{cum+=(parseFloat(t.pnl)||0);return parseFloat(cum.toFixed(2));})];
+  // Scale the y-axis to the curve itself (a little padding) so moves are visible on a large balance.
+  const _eqMin=Math.min(...eqD), _eqMax=Math.max(...eqD), _eqPad=Math.max((_eqMax-_eqMin)*0.12, 100);
   if(eChart)eChart.destroy();
-  { const sz=document.getElementById('equity-hsizer'); if(sz){ sz.style.height='95px'; sz.style.minWidth=(eqD.length*15)+'px'; } } // widen with trade count → horizontal scroll
-  eChart=new Chart(document.getElementById('equity-chart'),{type:'line',data:{labels:eqL,datasets:[{data:eqD,borderColor:ac,backgroundColor:acFill,fill:true,tension:0.35,pointRadius:4,pointBackgroundColor:ac,borderWidth:2}]},options:{...opts,maintainAspectRatio:false,plugins:{...opts.plugins,tooltip:{...opts.plugins.tooltip,callbacks:{label:c=>'$'+c.parsed.y.toLocaleString()}}},scales:{x:{ticks:{color:'#888884',font:{size:11}},grid:{color:gc}},y:{ticks:{color:'#888884',font:{size:11},callback:v=>'$'+v.toLocaleString()},grid:{color:gc}}}}});
+  { const sz=document.getElementById('equity-hsizer'); if(sz){ sz.style.height='200px'; sz.style.minWidth=(eqD.length*15)+'px'; } } // widen with trade count → horizontal scroll
+  eChart=new Chart(document.getElementById('equity-chart'),{type:'line',data:{labels:eqL,datasets:[{data:eqD,borderColor:ac,backgroundColor:acFill,fill:'start',tension:0.25,pointRadius:eqD.length>60?1.5:4,pointHoverRadius:5,pointBackgroundColor:ac,borderWidth:2}]},options:{...opts,maintainAspectRatio:false,plugins:{...opts.plugins,tooltip:{...opts.plugins.tooltip,callbacks:{label:c=>'$'+c.parsed.y.toLocaleString()}}},scales:{x:{ticks:{color:'#888884',font:{size:11}},grid:{color:gc}},y:{min:Math.floor((_eqMin-_eqPad)/100)*100,max:Math.ceil((_eqMax+_eqPad)/100)*100,ticks:{color:'#888884',font:{size:11},maxTicksLimit:6,callback:v=>'$'+v.toLocaleString()},grid:{color:gc}}}}});
 
   // Total PnL per-trade bar chart
   // Order the bars chronologically (by date, then entry time) so they line up left→right by date.
@@ -2234,7 +2238,7 @@ function renderPerformance(){
   const pnlLabels = _pnlSorted.length ? _pnlSorted.map(t => fmtDMY(t.date)||'—') : ['No trades'];
   if(pnlChart)pnlChart.destroy();
   const _pnlTrades = _pnlSorted; // bar index → this trade (chronological; for hover/double-click)
-  { const sz=document.getElementById('pnl-hsizer'); if(sz){ sz.style.height='150px'; sz.style.minWidth = _pnlFitAll() ? '0px' : (_pnlSorted.length*15)+'px'; } } _updatePnlFitBtn(); // Fit all → fits the card; else widen with trade count → scroll
+  { const sz=document.getElementById('pnl-hsizer'); if(sz){ sz.style.height='200px'; sz.style.minWidth = _pnlFitAll() ? '0px' : (_pnlSorted.length*15)+'px'; } } _updatePnlFitBtn(); // Fit all → fits the card; else widen with trade count → scroll
   pnlChart=new Chart(document.getElementById('pnl-chart'),{type:'bar',data:{labels:pnlLabels,datasets:[{data:pnlData,backgroundColor:pnlData.map(v=>v>=0?'rgba(76,175,133,0.65)':'rgba(229,115,104,0.65)'),borderColor:pnlData.map(v=>v>=0?'#4caf85':'#e57368'),borderWidth:1,maxBarThickness:34,borderRadius:4}]},options:{...opts,maintainAspectRatio:false,plugins:{...opts.plugins,tooltip:{enabled:false}},scales:{x:{ticks:{color:'#888884',font:{size:10},maxRotation:90,minRotation:0},grid:{color:gc}},y:{ticks:{color:'#888884',font:{size:11},callback:v=>'$'+v},grid:{color:gc}}}}});
   // Zoom-proof hover: the dashboard <body> uses CSS zoom, which breaks Chart.js's built-in hit detection,
   // so map the cursor's x to the nearest bar ourselves via the bounding rect + the chart's x scale.
@@ -2264,6 +2268,8 @@ function renderPerformance(){
     _pnlCanvas.onmouseleave=()=>{ const b=document.getElementById('pnl-trade-info'); if(b) b.style.display='none'; _pnlCanvas.style.cursor='default'; };
     _pnlCanvas.ondblclick=(e)=>{ const idx=_pnlIdxAt(e); if(idx>=0) _pnlOpenTrade(_pnlTrades[idx]); };
   }
+  // Open the scrolling charts at the right-hand end, so the newest trades are what you see first.
+  setTimeout(()=>{ ['equity-hsizer','pnl-hsizer'].forEach(id=>{ const sz=document.getElementById(id), sc=sz&&sz.parentElement; if(sc){ const b=sc.style.scrollBehavior; sc.style.scrollBehavior='auto'; sc.scrollLeft=sc.scrollWidth; sc.style.scrollBehavior=b; } }); if(typeof _syncChartArrows==='function') _syncChartArrows(); }, 80);
   if(rChart)rChart.destroy();
   // Reward chart — BAR chart grouped by DAY, showing each day's AVERAGE RR:
   //  • Reward Potential (GREEN) — avg of "Reward Potential (R)" across ALL trades that day (Trade Journal + Trades of the Day)
