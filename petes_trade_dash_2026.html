@@ -8100,7 +8100,9 @@ function renderWhiteboard(){
 // ── TECHGLOBE SHEET SYNC ──────────────────────────────────────────────────────────────
 // Adds Pete's closed trades from the firm's Google Sheet to the TechGlobe (TG) Trade Journal.
 // One-way and read-only: the server only READS the sheet (/api/tg-sheet-trades). Runs by itself
-// after the dashboard loads and every 30 minutes; other portfolios are never touched.
+// after the dashboard loads, every 5 minutes, and when you come back to the window; other portfolios are never touched.
+//  • the sheet is often filled in bit by bit (entry time added later, a time corrected): an imported
+//    trade whose row changed is updated in place, and an untouched import whose row is gone is removed;
 //  • each imported trade carries a `sheetKey`, so it is never added twice;
 //  • a trade you already logged by hand (same day + ticker, and the same entry time or the same
 //    P/L to within $1) is linked to the sheet row and left exactly as you wrote it;
@@ -8139,6 +8141,14 @@ function renderTgSheetStatus(){
   else msg=n+' trade'+(n===1?'':'s')+' from the firm sheet'+(_tgSync.last?' · checked '+new Date(_tgSync.last).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'}):'')+(_tgSync.note?' · '+_escHtml(_tgSync.note):'');
   el.innerHTML=`<button onclick="syncTgSheetTrades(true)" title="Read Pete's trades from the firm sheet now (read-only)" style="background:transparent;border:0.5px solid var(--border2);color:var(--muted);border-radius:6px;padding:5px 12px;font-size:11px;font-family:var(--fb);cursor:pointer;white-space:nowrap"${_tgSync.busy?' disabled':''}><i class="ti ti-refresh"></i> Sync from sheet</button><span>${msg}</span>`;
 }
+// Row identity without the entry time (date|ticker|buy|shares) — survives the sheet filling the time in later.
+function _tgBaseKey(k){ return String(k||'').split('#')[0].split('|').slice(0,4).join('|'); }
+// An imported trade you haven't added anything to (safe to update or remove when its sheet row changes).
+function _tgUntouched(t){
+  return t.source==='sheet' && t.sheet && parseFloat(t.pnl)===t.sheet.pnl && !(t.images&&t.images.length) && !String(t.thesis||'').trim()
+    && !(t.setupIds&&t.setupIds.length) && !t.plannedRR && !t.actualRR && !(t.mistakes&&t.mistakes.length) && !(t.criteria&&t.criteria.length)
+    && !Object.keys(t.checks||{}).length && !Object.keys(t.goalResults||{}).length;
+}
 async function syncTgSheetTrades(manual){
   if(typeof dataReady==='undefined' || !dataReady || _tgSync.busy) return;
   const modalOpen = () => { const m=document.getElementById('trade-modal'); return !!(m && m.classList.contains('open')); };
@@ -8156,9 +8166,21 @@ async function syncTgSheetTrades(manual){
     const list=_tgTradeList();
     const byKey={}; list.forEach(t=>{ if(t.sheetKey) byKey[t.sheetKey]=t; });
     const ignored=new Set(tgSheetIgnored);
-    let added=0, updated=0, linked=0;
+    let added=0, updated=0, linked=0, removed=0;
+    const incoming=new Set((j.trades||[]).map(s=>s && s.key).filter(Boolean));
+    const ny = (t, day) => { try { return (bkkToNY(t, day)||{}).time || ''; } catch(e){ return ''; } };
     (j.trades||[]).forEach(s=>{
       if(!s || !s.key || ignored.has(s.key)) return;
+      if(!byKey[s.key]){   // same row as an earlier import whose entry time was blank/corrected → update that trade, don't add another
+        const bk=_tgBaseKey(s.key);
+        const old=list.find(t=>t.sheetKey && !incoming.has(t.sheetKey) && t.date===s.date && _tgBaseKey(t.sheetKey)===bk);
+        if(old){
+          delete byKey[old.sheetKey]; old.sheetKey=s.key; byKey[s.key]=old;
+          if(_tgUntouched(old) || !old.entryTime){ old.entryTime=s.entry||''; old.entryTimeNY=s.entry?ny(s.entry,s.date):''; }
+          if(_tgUntouched(old) || !old.exitTime){ old.exitTime=s.exit||''; old.exitTimeNY=s.exit?ny(s.exit,s.date):''; }
+          updated++;
+        }
+      }
       const ex=byKey[s.key];
       if(ex){   // already imported: refresh the P/L only if you haven't changed it yourself
         const was=(ex.sheet && typeof ex.sheet.pnl==='number') ? ex.sheet.pnl : null;
@@ -8173,16 +8195,26 @@ async function syncTgSheetTrades(manual){
       const nt=_tgMakeTrade(s), nk=_tgSortKey(nt); let at=list.length; while(at>0 && _tgSortKey(list[at-1])>nk) at--;
       list.splice(at,0,nt); byKey[s.key]=nt; added++;
     });
+    // An untouched import whose sheet row is gone (replaced/corrected on the sheet) is dropped — only for days
+    // this read covered and that still have Pete's rows, so a partial/failed read never deletes anything.
+    if(since){
+      const daysRead=new Set((j.trades||[]).map(s=>s && s.date).filter(Boolean));
+      for(let i=list.length-1;i>=0;i--){ const t=list[i];
+        if(t.sheetKey && !incoming.has(t.sheetKey) && t.date>=since && daysRead.has(t.date) && _tgUntouched(t)){ list.splice(i,1); removed++; } }
+    }
     _tgSync.state=''; _tgSync.last=Date.now();
-    _tgSync.note = (added||updated) ? ((added?added+' new':'')+(added&&updated?', ':'')+(updated?updated+' updated':'')) : '';
-    if(added||updated||linked){
+    const parts=[]; if(added) parts.push(added+' new'); if(updated) parts.push(updated+' updated'); if(removed) parts.push(removed+' duplicate'+(removed===1?'':'s')+' removed');
+    _tgSync.note = parts.join(', ');
+    if(added||updated||linked||removed){
       if(activePortfolio==='TG'){ try{ _renderActivePortfolio(); }catch(e){} }
       if(typeof scheduleSave==='function') scheduleSave();
     }
   }catch(e){ _tgSync.state='error'; _tgSync.note=String(e && e.message || e); }
   finally{ _tgSync.busy=false; renderTgSheetStatus(); }
 }
-setInterval(()=>{ try{ syncTgSheetTrades(false); }catch(e){} }, 30*60*1000);
+setInterval(()=>{ try{ syncTgSheetTrades(false); }catch(e){} }, 5*60*1000);
+// Coming back to the dashboard: catch up if the last check is more than a minute old.
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && Date.now()-_tgSync.last>60*1000){ try{ syncTgSheetTrades(false); }catch(e){} } });
 
 function collectData() {
   return {
