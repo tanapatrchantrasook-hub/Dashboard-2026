@@ -658,7 +658,8 @@ async function fetchDailyPctMap(symbol, range) {
 }
 function _econCategory(t) {
   t = t || '';
-  if (/Fed Interest Rate Decision|FOMC/i.test(t)) return 'FOMC';
+  // TradingView now titles the FOMC decision just "Interest Rate" (not the Reserve-Balances / Projection rows)
+  if (/Fed Interest Rate Decision|FOMC/i.test(t) || /^Interest Rate$/i.test(t.trim())) return 'FOMC';
   if (/^Non.?Farm Payrolls$/i.test(t)) return 'NFP';
   if (/Inflation Rate|Core Inflation|^CPI\b/i.test(t)) return 'CPI';
   if (/^PPI|Producer Price/i.test(t)) return 'PPI';
@@ -698,7 +699,7 @@ app.get('/api/econ-calendar', async (req, res) => {
       if (!cat) return null;
       const d = (e.date || '').slice(0, 10);
       return {
-        date: d, datetime: e.date, title: e.title, category: cat,
+        date: d, datetime: e.date, title: (cat === 'FOMC' && /^Interest Rate$/i.test((e.title || '').trim())) ? 'Fed Interest Rate Decision' : e.title, category: cat,
         actual: e.actual, forecast: e.forecast, previous: e.previous,
         unit: e.unit || '', period: e.period || '', importance: e.importance,
         spxPct: spx[d] != null ? +spx[d].toFixed(2) : null,
