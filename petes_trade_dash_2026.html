@@ -434,15 +434,15 @@ input[type=file]{display:none}
           <div style="display:flex;gap:24px;margin-bottom:24px;flex-wrap:wrap">
             <div style="display:flex;align-items:center;gap:8px">
               <span style="font-size:12px;color:var(--muted)">Date:</span>
-              <input type="date" id="rc-date" class="form-input" style="width:160px;font-size:12px" oninput="rcFieldChanged()">
+              <input type="date" id="rc-date" class="form-input" readonly tabindex="-1" title="Filled automatically from the date picker above" style="width:160px;font-size:12px;opacity:0.75;cursor:default;pointer-events:none">
             </div>
             <div style="display:flex;align-items:center;gap:8px">
               <span style="font-size:12px;color:var(--muted)">Day:</span>
-              <input id="rc-day" class="form-input" style="width:110px;font-size:12px" placeholder="Mon / Tue..." oninput="rcFieldChanged()">
+              <input id="rc-day" class="form-input" readonly tabindex="-1" title="Filled automatically from the date picker above" style="width:110px;font-size:12px;opacity:0.75;cursor:default">
             </div>
-            <div style="display:flex;align-items:center;gap:8px">
-              <span style="font-size:12px;color:var(--muted)">Market Overall Trend:</span>
-              <input id="rc-market-trend" class="form-input" style="width:160px;font-size:12px" placeholder="Bull / Bear / Chop" oninput="rcFieldChanged()">
+            <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:260px">
+              <span style="font-size:12px;color:var(--muted);white-space:nowrap">Market Thesis:</span>
+              <input id="rc-market-trend" class="form-input" style="flex:1;min-width:0;font-size:12px" placeholder="Your read on the market today — bias, key levels, what you're waiting for…" oninput="rcFieldChanged()">
             </div>
           </div>
 
@@ -7643,8 +7643,11 @@ function rcPopulateFields() {
   if (!document.getElementById('rc-routine-rows')) return;
   const card = rcGetOrCreate(rcCurrentDate);
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
-  set('rc-date', toISODate(card.date) || rcCurrentDate); // date picker needs ISO; default to this card's day
-  set('rc-day', card.day || '');
+  // Date + Day always follow the date picked in the top box (read-only fields)
+  const _rcDays = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const _rcDay = _rcDays[new Date(rcCurrentDate + 'T12:00:00').getDay()];
+  set('rc-date', rcCurrentDate);
+  set('rc-day', _rcDay);
   set('rc-market-trend', card.marketTrend || '');
   set('rc-routine-score', card.routineScore || '');
   set('rc-mgmt-score', card.mgmtScore || '');
@@ -7668,7 +7671,7 @@ function rcAddFieldListeners() {
 
 function rcFieldChanged() {
   const card = rcGetOrCreate(rcCurrentDate);
-  card.date = document.getElementById('rc-date').value;
+  card.date = rcCurrentDate;   // Date/Day are auto-filled from the top date picker
   card.day = document.getElementById('rc-day').value;
   card.marketTrend = document.getElementById('rc-market-trend').value;
   // routineScore & mgmtScore are auto-calculated by rcUpdateScores()
