@@ -549,9 +549,10 @@ input[type=file]{display:none}
     <div class="tl-page">
       <div style="margin-bottom:16px">
         <div style="font-family:var(--fd);font-size:14px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:var(--text)">Notes for Today</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px">Your &ldquo;Session Notes for Tomorrow&rdquo; from the previous trading day&rsquo;s Daily Report Card.</div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px">Your &ldquo;Session Notes for Tomorrow&rdquo; from the previous trading day&rsquo;s Daily Report Card &mdash; shown for that one day, then cleared from here.</div>
       </div>
       <div id="whiteboard-content"><div class="empty-log" style="padding:48px 24px">Loading…</div></div>
+      <div id="whiteboard-coach" style="max-width:940px;margin-top:26px"></div>
       <div id="whiteboard-watch" style="max-width:940px;margin-top:26px"></div>
     </div>
   </div>
@@ -8070,6 +8071,7 @@ function wbAddWatch(){
 }
 function renderWhiteboard(){
   try { renderWhiteboardWatch(); } catch(e) {}
+  try { renderCoach(); } catch(e) { console.warn('coach', e); }
   const box = document.getElementById('whiteboard-content'); if(!box) return;
   const esc = s => (typeof _escHtml==='function') ? _escHtml(s) : s;
   const today = (typeof drToday==='function') ? drToday() : new Date().toISOString().slice(0,10);
@@ -8077,6 +8079,13 @@ function renderWhiteboard(){
   const has = c => c && c.texts && ((c.texts.sessionNotesTmr||'').trim() || (c.texts.review||'').trim() || (c.texts.thesis||'').trim());
   const dates = Object.keys(reportCards).filter(d => d < today && has(reportCards[d])).sort();
   const prev = dates.length ? dates[dates.length-1] : null;
+  const _iso = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  const prevTD = (()=>{ const d=new Date(today+'T12:00:00'); do { d.setDate(d.getDate()-1); } while(d.getDay()===0 || d.getDay()===6); return _iso(d); })();
+  if(prev && prev < prevTD){   // last notes are older than the previous trading day → they've had their day
+    const fl = d => (typeof fmtDMY==='function') ? (fmtDMY(d)||d) : d;
+    box.innerHTML = '<div class="empty-log" style="padding:30px 24px">No session notes from your last trading day ('+fl(prevTD)+').<br><span style="font-size:12px;color:var(--muted)">Notes show here for the one trading day after you write them. Your '+fl(prev)+' notes are still saved in that day&rsquo;s Daily Report Card.</span></div>';
+    return;
+  }
   if(!prev){
     box.innerHTML = '<div class="empty-log" style="padding:48px 24px">No notes yet.<br><span style="font-size:12px;color:var(--muted)">Fill in the <b>Daily Report Card</b> (Session Notes for Tomorrow, Journal &amp; Review, Market Thesis) and your key points will appear here the next trading day.</span></div>';
     return;
@@ -8094,6 +8103,141 @@ function renderWhiteboard(){
       ${block('Session Notes for Today', t.sessionNotesTmr, 'var(--accent)')}
       ${block('Key Findings — Journal &amp; Review', t.review, 'var(--accent2)')}
       ${block('Market Thesis / Plan', t.thesis, '#8b9cf7')}
+    </div>`;
+}
+
+// ── TRADING COACH (Notes for Today page) ─────────────────────────────────────────────
+// Reads your Trade Journal, report cards, Psychology Worked On ticks and journal text and turns
+// them into a short, prioritised list of reminders. Pure read-only analysis — changes nothing.
+let coachScope = 'pf';   // 'pf' = the open portfolio, 'all' = every portfolio (session only)
+function coachSetScope(s){ coachScope = s; renderCoach(); }
+function _coachPortfolios(){
+  const out=[{ trades:trades||[], cards:reportCards||{}, tod:(typeof todTrades!=='undefined'?todTrades:[]) }];
+  if(coachScope==='all' && typeof _portfolioStash!=='undefined'){
+    Object.keys(_portfolioStash).forEach(p=>{ if(p===activePortfolio) return; const s=_portfolioStash[p]||{};
+      out.push({ trades:Array.isArray(s.trades)?s.trades:[], cards:s.reportCards||{}, tod:Array.isArray(s.todTrades)?s.todTrades:[] }); });
+  }
+  return out;
+}
+function renderCoach(){
+  const el=document.getElementById('whiteboard-coach'); if(!el) return;
+  const esc=_escHtml, fmt=d=>((typeof fmtDMY==='function' && fmtDMY(d)) || d);
+  const money=v=>(v<0?'−':'')+'$'+Math.abs(v).toLocaleString(undefined,{maximumFractionDigits:0});
+  const P=t=>parseFloat(t.pnl)||0, sum=a=>a.reduce((s,t)=>s+P(t),0);
+  const wr=a=>a.length ? a.filter(t=>t.wl==='W').length/a.length : 0, pct=x=>Math.round(x*100)+'%';
+  const MIN=3, items=[];
+  const add=(kind,weight,title,detail,src)=>items.push({kind,weight,title,detail,src});
+  const pfs=_coachPortfolios();
+  const sk=t=>{ const m=String(t.entryTime||'').match(/^(\d{1,2}):(\d{2})/); let h=m?+m[1]:12; if(m&&h<6) h+=24; return String(t.date||'')+' '+String(h).padStart(2,'0')+':'+(m?m[2]:'00'); };
+  const all=[].concat(...pfs.map(p=>p.trades)).filter(t=>t && t.date).sort((a,b)=>sk(a).localeCompare(sk(b)));
+  const dec=all.filter(t=>t.wl==='W'||t.wl==='L');
+
+  // 1) Results: streaks, recent form, payoff, outsized losses
+  if(dec.length>=5){
+    const W=dec.filter(t=>t.wl==='W'), Ls=dec.filter(t=>t.wl==='L'), overall=wr(dec);
+    const avgW=W.length?sum(W)/W.length:0, avgL=Ls.length?Math.abs(sum(Ls)/Ls.length):0;
+    const last=dec[dec.length-1].wl; let streak=0; for(let i=dec.length-1;i>=0 && dec[i].wl===last;i--) streak++;
+    if(last==='L' && streak>=3) add('warn',95,`${streak} losing trades in a row`,`Your last ${streak} trades lost ${money(sum(dec.slice(-streak)))}. Size down, take A+ setups only, and stop for the day at your max loss.`,'Trade Journal');
+    else if(last==='W' && streak>=3) add('good',40,`${streak} winning trades in a row`,`Keep the same process — don't size up or loosen your criteria because you're on a run.`,'Trade Journal');
+    if(dec.length>=15){ const l10=dec.slice(-10), r=wr(l10), n=l10.filter(t=>t.wl==='W').length;
+      if(r<overall-0.15) add('warn',80,`Recent slump: ${n} of your last 10 trades won`,`That's ${pct(r)} against ${pct(overall)} overall (${money(sum(l10))}). Go back to your best setup and your checklist before adding risk.`,'Trade Journal');
+      else if(r>overall+0.15) add('good',35,`Strong recent form: ${n} of your last 10 trades won`,`${pct(r)} against ${pct(overall)} overall. Whatever you changed recently is working — write down what it is.`,'Trade Journal'); }
+    if(W.length && Ls.length){
+      const payoff=avgW/avgL, need=1/(1+payoff);
+      if(payoff<1) add('warn',70+(overall<need?15:0),`Your average loss is bigger than your average win`,`Average win ${money(avgW)}, average loss ${money(-avgL)} (${payoff.toFixed(2)} : 1). At that ratio your break-even win rate is ${pct(need)} and you're at ${pct(overall)}`+(overall<need?' — you are losing money over time. ':', so one bad patch of losses puts you underwater. ')+`Let winners reach the planned target and cut losers at the stop.`,'Trade Journal');
+      else add('good',30,`Your winners pay more than your losers`,`Average win ${money(avgW)}, average loss ${money(-avgL)} (${payoff.toFixed(2)} : 1) — your break-even win rate is only ${pct(need)} and you're at ${pct(overall)}.`,'Trade Journal');
+      const recent=dec.slice(-20), worst=recent.reduce((m,t)=>P(t)<P(m)?t:m, recent[0]);
+      if(worst && P(worst)<0 && Math.abs(P(worst))>2.5*avgL) add('warn',75,`One loss much bigger than the rest`,`${esc(worst.ticker||'')} on ${fmt(worst.date)} lost ${money(P(worst))} — ${(Math.abs(P(worst))/avgL).toFixed(1)}× your average loss. Respect the stop: one oversized loss undoes several good days.`,'Trade Journal');
+    }
+  }
+  // 2) Mistakes you keep tagging
+  const r40=all.slice(-40), mc={};
+  r40.forEach(t=>(t.mistakes||[]).forEach(m=>{ m=String(m||'').trim(); if(!m) return; const o=mc[m]=mc[m]||{n:0,pnl:0}; o.n++; o.pnl+=P(t); }));
+  Object.keys(mc).sort((a,b)=>mc[b].n-mc[a].n).slice(0,2).forEach((m,i)=>{ if(mc[m].n>=2)
+    add('warn',66-i*8,`Repeated mistake: ${esc(m)}`,`Tagged on ${mc[m].n} of your last ${r40.length} trades (those trades made ${money(mc[m].pnl)}). Make avoiding this one thing today's focus.`,'Mistakes tagged in the journal'); });
+  // 3) Setups
+  const bySetup={};
+  dec.forEach(t=>{ const names=(t.setupNames&&t.setupNames.length)?t.setupNames:((t.setup&&t.setup!=='—')?[t.setup]:[]); names.forEach(n=>(bySetup[n]=bySetup[n]||[]).push(t)); });
+  const ss=Object.keys(bySetup).filter(n=>bySetup[n].length>=MIN).map(n=>({n,a:bySetup[n],e:sum(bySetup[n])/bySetup[n].length,r:wr(bySetup[n])})).sort((a,b)=>b.e-a.e);
+  if(ss.length){ const b=ss[0], w=ss[ss.length-1];
+    if(b.e>0) add('good',50,`Your best setup: ${esc(b.n)}`,`${b.a.length} trades, ${pct(b.r)} win rate, ${money(b.e)} per trade. This is your edge — be patient and wait for it.`,'Setup performance');
+    if(ss.length>1 && w.e<0) add('warn',60,`Losing setup: ${esc(w.n)}`,`${w.a.length} trades, ${pct(w.r)} win rate, ${money(w.e)} per trade. Tighten its rules or leave it alone until you've reviewed it.`,'Setup performance'); }
+  // 4) Time of day (New York) and day of week
+  const nyMin=t=>{ const m=String(t.entryTimeNY||'').match(/^(\d{1,2}):(\d{2})/); return m?(+m[1]*60+ +m[2]):null; };
+  const tb=[['the open (9:30–10:00 NY)',570,600],['the morning (10:00–11:30 NY)',600,690],['midday (11:30–14:00 NY)',690,840],['the afternoon (14:00–16:00 NY)',840,960]]
+    .map(b=>({l:b[0],a:dec.filter(t=>{ const m=nyMin(t); return m!=null && m>=b[1] && m<b[2]; })})).filter(x=>x.a.length>=MIN)
+    .map(x=>({...x,e:sum(x.a)/x.a.length,r:wr(x.a)})).sort((a,b)=>b.e-a.e);
+  if(tb.length>=2){ const b=tb[0], w=tb[tb.length-1];
+    if(w.e<0) add('warn',55,`Your weakest time to trade: ${w.l}`,`${w.a.length} trades, ${pct(w.r)} win rate, ${money(sum(w.a))} in total. Be extra picky then — your best window is ${b.l} (${pct(b.r)} win rate, ${money(b.e)} per trade).`,'Entry times');
+    else if(b.e>0) add('tip',28,`Your best time to trade: ${b.l}`,`${b.a.length} trades, ${pct(b.r)} win rate, ${money(b.e)} per trade.`,'Entry times'); }
+  const DN=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  const dw=DN.map((n,i)=>({n,a:dec.filter(t=>new Date(t.date+'T12:00:00').getDay()===i)})).filter(x=>x.a.length>=MIN+1).map(x=>({...x,e:sum(x.a)/x.a.length,r:wr(x.a)})).sort((a,b)=>a.e-b.e);
+  if(dw.length>=3 && dw[0].e<0) add('tip',38,`${dw[0].n}s are your weakest day`,`${dw[0].a.length} trades, ${pct(dw[0].r)} win rate, ${money(sum(dw[0].a))} in total.`+(new Date().getDay()===DN.indexOf(dw[0].n)?' That\'s today — trade smaller and only A+ setups.':''),'Trade Journal');
+  // 5) Holding time: winners vs losers
+  const hold=t=>{ const a=String(t.entryTime||'').match(/^(\d{1,2}):(\d{2})/), b=String(t.exitTime||'').match(/^(\d{1,2}):(\d{2})/); if(!a||!b) return null;
+    let d=(+b[1]*60+ +b[2])-(+a[1]*60+ +a[2]); if(d<0) d+=1440; return d>600?null:d; };
+  const med=a=>{ const s=a.slice().sort((x,y)=>x-y); return s[Math.floor(s.length/2)]; };
+  const hw=dec.filter(t=>t.wl==='W').map(hold).filter(x=>x!=null), hl=dec.filter(t=>t.wl==='L').map(hold).filter(x=>x!=null);
+  if(hw.length>=MIN && hl.length>=MIN){ const mw=med(hw), ml=med(hl);
+    if(ml>mw*1.3 && ml-mw>=2) add('warn',58,`You hold losers longer than winners`,`Typical hold: winners ${mw} min, losers ${ml} min. Cut losers at the stop and give winners room to reach the target.`,'Entry & exit times');
+    else if(mw>ml*1.3 && mw-ml>=2) add('good',25,`You let winners run longer than losers`,`Typical hold: winners ${mw} min, losers ${ml} min — keep cutting losers quickly.`,'Entry & exit times'); }
+  // 6) Checklist items that separate winners from losers (process items only, not outcome items)
+  [0,1,2].forEach(i=>{ const lab=(typeof _TRADE_CHECK_LABELS!=='undefined'&&_TRADE_CHECK_LABELS[i])||''; if(!lab) return;
+    const y=dec.filter(t=>t.checks&&t.checks[i]==='Y'), n=dec.filter(t=>t.checks&&t.checks[i]==='N');
+    if(y.length>=MIN && n.length>=MIN && wr(y)-wr(n)>=0.2) add('tip',45+Math.round((wr(y)-wr(n))*20),`Your checklist works: “${esc(lab)}”`,`With it ticked you won ${pct(wr(y))} of ${y.length} trades; without it, ${pct(wr(n))} of ${n.length}. Don't enter until it's a yes.`,'Trade checklist'); });
+  // 7) Psychology Worked On ticks
+  const ps=((typeof tallyStrips!=='undefined'&&tallyStrips.psych)||[]).filter(o=>o && (o.l||'').trim() && (o.y+o.n)>=3);
+  ps.filter(o=>o.n>o.y).sort((a,b)=>(b.n/(b.y+b.n))-(a.n/(a.y+a.n))||b.n-a.n).slice(0,2).forEach((o,i)=>
+    add('warn',64-i*6,`Psychology to work on: ${esc(o.l)}`,`Marked ✗ ${o.n} times against ✓ ${o.y}.`+(o.r?` Your reminder: “${esc(o.r.trim())}”`:''),'Psychology Worked On'));
+  ps.filter(o=>o.y>=o.n*2 && o.y>=3).slice(0,1).forEach(o=>add('good',22,`Improving: ${esc(o.l)}`,`✓ ${o.y} against ✗ ${o.n} — keep it up.`,'Psychology Worked On'));
+  // 8) Daily Report Card management answers (last 15 cards that were filled in)
+  const cards=[]; pfs.forEach(p=>Object.keys(p.cards||{}).forEach(d=>{ const c=p.cards[d]; if(c&&c.mgmt&&Object.values(c.mgmt).some(v=>v==='Y'||v==='N')) cards.push({d,c}); }));
+  cards.sort((a,b)=>b.d.localeCompare(a.d)); const rc15=cards.slice(0,15);
+  const mg=[]; (typeof RC_MGMT_ROWS!=='undefined'?RC_MGMT_ROWS:[]).forEach(row=>{
+    const badY=/market sell|before ptp|exceeded/i.test(row.label||'') && !/did not|didn'?t/i.test(row.label||''); let bad=0, tot=0;
+    rc15.forEach(({c})=>{ const v=c.mgmt[row.id]; if(v==='Y'||v==='N'){ tot++; if((v==='Y')===badY) bad++; } });
+    if(tot>=4 && bad/tot>=0.5) mg.push({row,bad,tot,badY}); });
+  mg.sort((a,b)=>b.bad/b.tot-a.bad/a.tot).slice(0,2).forEach((m,i)=>add('warn',52-i*4,`Report card: “${esc(m.row.label)}”`,`You marked it ${m.badY?'Yes':'No'} on ${m.bad} of your last ${m.tot} report cards.`,'Daily Report Card'));
+  // 9) Why you miss trades
+  const miss={}; pfs.forEach(p=>(p.tod||[]).filter(t=>t.missedTrade).forEach(t=>(t.missedReasons||[]).forEach(r=>miss[r]=(miss[r]||0)+1)));
+  (typeof missedTradeLog!=='undefined'?missedTradeLog:[]).forEach(t=>(t.reasons||[]).forEach(r=>miss[r]=(miss[r]||0)+1));
+  const topMiss=Object.keys(miss).sort((a,b)=>miss[b]-miss[a])[0];
+  if(topMiss && miss[topMiss]>=3) add('tip',42,`Most common reason you miss trades: ${esc(topMiss)}`,`Logged ${miss[topMiss]} times. Plan for it before the open so it doesn't cost you the next A+ setup.`,'Missed trades');
+  // 10) Themes that keep coming up in your own writing
+  const THEMES=[['Loss aversion / hesitating',/loss aversion|hesitat|scared|\bfear/i],['Patience — waiting for the setup',/patien|wait(ed|ing)? for|forc(e|ed|ing) (a |the )?trade/i],
+    ['Exiting too early / leaving a runner',/runner|too early|exit(ed)? early|sold early|market sell/i],['Respecting stops',/\bstops?\b|stop.?loss/i],['FOMO / chasing',/fomo|chas(e|ed|ing)/i],
+    ['Overtrading / revenge trading',/overtrad|revenge|too many trades/i],['Risk & position size',/position siz|sizing|size (up|down)|\brisk\b/i],['Letting trades reach the planned target',/planned tp|take profit|\btp\b|target/i]];
+  const notes=[];
+  pfs.forEach(p=>Object.keys(p.cards||{}).forEach(d=>{ const tx=(p.cards[d]||{}).texts||{}; const s=[tx.review,tx.sessionNotesTmr].filter(Boolean).join('\n').trim(); if(s) notes.push({d,s}); }));
+  all.slice(-40).forEach(t=>{ const s=[t.thesis].concat(t.mistakes||[]).filter(Boolean).join('. ').trim(); if(s) notes.push({d:t.date,s}); });
+  notes.sort((a,b)=>b.d.localeCompare(a.d)); const recentNotes=notes.slice(0,30);
+  THEMES.map(([name,re])=>{ const hits=recentNotes.filter(n=>re.test(n.s)); return {name,re,hits}; }).filter(x=>x.hits.length>=2)
+    .sort((a,b)=>b.hits.length-a.hits.length).slice(0,2).forEach((x,i)=>{
+      const h=x.hits[0], sent=(h.s.split(/(?<=[.!?\n])\s+/).find(z=>x.re.test(z))||h.s).trim(); const q=sent.length>170?sent.slice(0,167)+'…':sent;
+      add('tip',48-i*5,`Keeps coming up in your notes: ${x.name}`,`Mentioned in ${x.hits.length} of your recent journal entries. Latest (${fmt(h.d)}): “${esc(q)}”`,'Journal & report-card notes'); });
+  // 11) Your own words
+  const pl=(typeof psychLogs!=='undefined'&&Array.isArray(psychLogs))?psychLogs.filter(x=>x&&(x.quote||'').trim()):[];
+  if(pl.length){ const q=pl.slice().sort((a,b)=>(b.date||0)-(a.date||0))[0]; add('tip',44,`Your commitment`,`“${esc(q.quote.trim())}”`,'Psychology log'); }
+
+  const order={warn:0,tip:1,good:2};
+  items.sort((a,b)=>(order[a.kind]-order[b.kind])||(b.weight-a.weight));
+  const show=items.slice(0,10);
+  const C={warn:['var(--red)','ti-alert-triangle'],tip:['var(--accent2)','ti-bulb'],good:['var(--green)','ti-circle-check']};
+  const btn=(v,l)=>`<button onclick="coachSetScope('${v}')" style="background:${coachScope===v?'rgba(224,92,42,0.15)':'transparent'};border:0.5px solid ${coachScope===v?'var(--accent)':'var(--border2)'};color:${coachScope===v?'var(--accent2)':'var(--muted)'};border-radius:5px;padding:4px 10px;font-size:11px;cursor:pointer;font-family:var(--fb)">${l}</button>`;
+  const pfName=(typeof _pfLabel==='function')?_pfLabel(activePortfolio):activePortfolio;
+  el.innerHTML=`
+    <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div><div style="font-family:var(--fd);font-size:14px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:var(--text)"><i class="ti ti-school" style="color:var(--accent2)"></i> Trading Coach</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px">Reminders worked out from your trades, report cards, psychology ticks and journal notes — they update as you log.</div></div>
+      <div style="display:flex;gap:6px">${btn('pf',esc(pfName)+' only')}${btn('all','All portfolios')}</div>
+    </div>
+    <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
+    ${show.length ? show.map((it,i)=>`<div style="background:var(--surface);border:0.5px solid var(--border2);border-left:3px solid ${C[it.kind][0]};border-radius:9px;padding:11px 15px;display:flex;gap:12px;align-items:flex-start">
+        <i class="ti ${C[it.kind][1]}" style="color:${C[it.kind][0]};font-size:17px;margin-top:1px;flex-shrink:0"></i>
+        <div style="flex:1;min-width:0"><div style="font-weight:700;font-size:13px;color:var(--text)">${i===0&&it.kind==='warn'?'<span style="font-family:var(--fd);font-size:9.5px;letter-spacing:0.08em;color:var(--red);border:0.5px solid var(--red);border-radius:3px;padding:1px 5px;margin-right:7px;vertical-align:1px">FOCUS TODAY</span>':''}${it.title}</div>
+        <div style="font-size:12.5px;color:var(--muted);line-height:1.6;margin-top:3px">${it.detail}</div></div>
+        <div style="font-size:10px;color:var(--muted);opacity:0.7;white-space:nowrap;margin-top:2px">${it.src}</div></div>`).join('')
+      : `<div class="empty-log" style="padding:26px 20px">Not enough to go on yet. Log trades with a setup, mistakes and entry/exit times, tick Psychology Worked On, and fill in your report cards — reminders will show up here.</div>`}
     </div>`;
 }
 
